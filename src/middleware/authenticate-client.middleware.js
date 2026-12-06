@@ -1,3 +1,5 @@
+const jwt = require('jsonwebtoken');
+const { JWT_SECRET } = require('../config/env');
 const ApiError = require('../utils/ApiError');
 
 const KNOWN_CLIENTS = {
@@ -10,6 +12,15 @@ const KNOWN_CLIENTS = {
 };
 
 const authenticateClient = (expectedClientId = null) => (req, res, next) => {
+  if (!req.user && req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
+    const token = req.headers.authorization.split(' ')[1];
+    try {
+      req.user = jwt.verify(token, JWT_SECRET);
+    } catch {
+      // fall through to machine credential check if JWT invalid/expired
+    }
+  }
+
   const clientId = req.headers['x-client-id'] || (req.user && req.user.clientId);
   const clientSecret = req.headers['x-client-secret'];
 

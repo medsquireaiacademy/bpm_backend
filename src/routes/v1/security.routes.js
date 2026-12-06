@@ -18,6 +18,20 @@ const { securityAccessRequestSchema } = require('../../validators/integration.sc
 router.use(authenticate);
 
 // Guard routes
+router.get(
+  '/access-requests',
+  asyncHandler(async (req, res) => {
+    const filter = {};
+    if (req.query.status) filter.status = req.query.status;
+    if (req.query.communityId) filter.communityId = req.query.communityId;
+    const requests = await GatePassRequest.find(filter)
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .populate('issuedPassId');
+    return sendSuccess(res, { items: requests }, 200);
+  })
+);
+
 router.post(
   '/access-requests',
   authorize(ROLES.SECURITY_GUARD, ROLES.SECURITY_ADMIN),
