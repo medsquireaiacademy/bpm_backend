@@ -14,8 +14,11 @@ const residenceServiceRequestSchema = z.object({
     towerName: z.string().optional().nullable(),
     tower: z.string().optional().nullable(),
     flatNumber: z.string().optional(),
+    placeName: z.string().optional().nullable(),
     floor: z.union([z.string(), z.number()]).optional()
   }).passthrough().optional().default({}),
+  complaintScope: z.string().optional(),
+  requiresApproval: z.boolean().optional(),
   category: z.string().min(1, 'category is required'),
   title: z.string().min(1, 'title is required'),
   description: z.string().min(1, 'description is required'),

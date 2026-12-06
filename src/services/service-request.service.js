@@ -56,12 +56,24 @@ class ServiceRequestService {
     const priority = this.normalizePriority(payload.urgency || payload.priority);
     const propertyId = payload.location?.propertyId || payload.location?.apartmentId || 'PROP-RESIDENCE-01';
 
+    const approvalPolicy = ApprovalPolicyBusinessService.evaluateServiceRequestApproval({
+      source: SOURCES.RESIDENCE,
+      complaintScope: payload.complaintScope,
+      requiresApproval: payload.requiresApproval,
+      priority
+    });
+
+    const isCommonArea = approvalPolicy.required || String(payload.complaintScope || '').toLowerCase().includes('common');
+    const initialStatus = approvalPolicy.required
+      ? SERVICE_REQUEST_STATUS.PENDING_APPROVAL
+      : SERVICE_REQUEST_STATUS.PENDING;
+
     const serviceRequest = await ServiceRequest.create({
       publicId,
       source: {
         application: SOURCES.RESIDENCE,
         sourceRequestId: payload.sourceRequestId,
-        sourceStatus: 'Pending',
+        sourceStatus: approvalPolicy.required ? 'Pending Approval' : 'Pending',
         sourceCreatedAt: new Date()
       },
       property: {
@@ -71,7 +83,8 @@ class ServiceRequestService {
         tower: payload.location?.tower || payload.location?.towerName || 'Tower A',
         floor: String(payload.location?.floor || ''),
         flatNumber: String(payload.location?.flatNumber || ''),
-        complaintScope: 'INDIVIDUAL_UNIT'
+        placeName: payload.location?.placeName || '',
+        complaintScope: isCommonArea ? 'Common Area' : (payload.complaintScope || 'INDIVIDUAL_UNIT')
       },
       requester: {
         userId: payload.requesterId,
@@ -86,7 +99,8 @@ class ServiceRequestService {
       title: payload.title,
       description: payload.description,
       priority,
-      status: SERVICE_REQUEST_STATUS.PENDING,
+      status: initialStatus,
+      approval: approvalPolicy,
       preferredSchedule: {
         date: payload.preferredDate,
         timeSlot: payload.preferredTimeSlot
@@ -100,8 +114,9 @@ class ServiceRequestService {
       history: [
         {
           action: 'CREATED_FROM_RESIDENCE',
-          toStatus: SERVICE_REQUEST_STATUS.PENDING,
+          toStatus: initialStatus,
           performedBy: actor.userId || payload.requesterId,
+          reason: approvalPolicy.required ? 'Submitted to RWA for common-area approval' : 'Submitted to estate desk',
           timestamp: new Date()
         }
       ]
@@ -117,16 +132,17 @@ class ServiceRequestService {
     });
 
     await OutboxService.publish({
-      eventType: 'service-request.created',
+      eventType: approvalPolicy.required ? 'service-request.pending-rwa-approval' : 'service-request.created',
       aggregateType: 'ServiceRequest',
       aggregateId: serviceRequest.publicId,
       payload: {
         publicId: serviceRequest.publicId,
         source: serviceRequest.source,
         status: serviceRequest.status,
+        complaintScope: serviceRequest.property.complaintScope,
         title: serviceRequest.title
       },
-      destination: 'AGENCY'
+      destination: approvalPolicy.required ? 'RWA' : 'AGENCY'
     });
 
     return serviceRequest;
@@ -269,6 +285,11 @@ class ServiceRequestService {
     const mongoFilter = {};
 
     if (filters.status) mongoFilter.status = filters.status;
+    if (filters.excludePendingApproval) {
+      mongoFilter.status = filters.status
+        ? { $eq: filters.status, $ne: SERVICE_REQUEST_STATUS.PENDING_APPROVAL }
+        : { $ne: SERVICE_REQUEST_STATUS.PENDING_APPROVAL };
+    }
     if (filters.priority) mongoFilter.priority = filters.priority;
     if (filters.category) mongoFilter['classification.category'] = filters.category;
     if (filters.propertyId) mongoFilter['property.propertyId'] = filters.propertyId;
@@ -519,13 +540,15 @@ class ServiceRequestService {
       SERVICE_REQUEST_STATUS.CLOSED
     );
 
+    const isCommonArea = String(request.property?.complaintScope || '').toLowerCase().includes('common');
     const oldStatus = request.status;
     request.status = SERVICE_REQUEST_STATUS.CLOSED;
     request.history.push({
       action: 'CLOSED',
       fromStatus: oldStatus,
       toStatus: request.status,
-      performedBy: user.userId
+      performedBy: user.userId,
+      reason: isCommonArea ? 'Work completed. Thank you notification issued to residence.' : 'Closed'
     });
 
     await request.save();
@@ -541,10 +564,18 @@ class ServiceRequestService {
     });
 
     await OutboxService.publish({
-      eventType: 'service-request.closed',
+      eventType: isCommonArea ? 'service-request.common-area-completed' : 'service-request.closed',
       aggregateType: 'ServiceRequest',
       aggregateId: request.publicId,
-      payload: { publicId: request.publicId, status: request.status }
+      payload: {
+        publicId: request.publicId,
+        status: request.status,
+        complaintScope: request.property?.complaintScope,
+        thankYouMessage: isCommonArea
+          ? `Thank you! Your common area request (${request.publicId}: ${request.title}) has been completed.`
+          : undefined
+      },
+      destination: isCommonArea ? 'RESIDENCE' : 'ALL'
     });
 
     return request;

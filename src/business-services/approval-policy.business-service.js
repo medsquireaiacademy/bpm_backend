@@ -9,8 +9,7 @@ class ApprovalPolicyBusinessService {
     if (requiresApproval === true) {
       return { required: true, status: 'PENDING' };
     }
-    // Common area complaints or urgent infrastructure usually require approval if specified
-    if (source === 'RWA' && complaintScope === 'Common Area' && priority === 'URGENT') {
+    if (String(complaintScope || '').toLowerCase().includes('common')) {
       return { required: true, status: 'PENDING' };
     }
     return { required: false, status: 'NOT_REQUIRED' };
@@ -20,7 +19,13 @@ class ApprovalPolicyBusinessService {
    * Asserts that the actor is authorized to approve/reject an RWA complaint
    */
   static assertCanApproveServiceRequest(user) {
-    const approverRoles = [ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT, ROLES.AGENCY_ADMIN, ROLES.SYSTEM_CLIENT];
+    const approverRoles = [
+      ROLES.RWA_PRESIDENT,
+      ROLES.RWA_VICE_PRESIDENT,
+      ROLES.RWA_MANAGER,
+      ROLES.AGENCY_ADMIN,
+      ROLES.SYSTEM_CLIENT
+    ];
     if (!approverRoles.includes(user.role)) {
       throw ApiError.forbidden(`Role '${user.role}' is not authorized to approve or reject service requests`);
     }

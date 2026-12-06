@@ -16,13 +16,13 @@ router.get('/:id', asyncHandler(ServiceRequestController.getById));
 // RWA / Admin Approvals
 router.post(
   '/:id/approve',
-  authorize(ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT, ROLES.AGENCY_ADMIN),
+  authorize(ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT, ROLES.RWA_MANAGER, ROLES.AGENCY_ADMIN),
   asyncHandler(ServiceRequestController.approve)
 );
 
 router.post(
   '/:id/reject',
-  authorize(ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT, ROLES.AGENCY_ADMIN),
+  authorize(ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT, ROLES.RWA_MANAGER, ROLES.AGENCY_ADMIN),
   asyncHandler(ServiceRequestController.reject)
 );
 
@@ -43,13 +43,13 @@ router.post(
 // Resolution and Closure
 router.post(
   '/:id/resolve',
-  authorize(ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR),
+  authorize(ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR, ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT, ROLES.RWA_MANAGER),
   asyncHandler(ServiceRequestController.resolve)
 );
 
 router.post(
   '/:id/close',
-  authorize(ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR, ROLES.RWA_PRESIDENT),
+  authorize(ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR, ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT, ROLES.RWA_MANAGER),
   asyncHandler(ServiceRequestController.close)
 );
 

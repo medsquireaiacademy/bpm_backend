@@ -1,16 +1,55 @@
 const ServiceRequestService = require('../services/service-request.service');
-const { ROLES } = require('../config/constants');
+const { ROLES, SERVICE_REQUEST_STATUS } = require('../config/constants');
 const ApiError = require('../utils/ApiError');
 const { sendSuccess } = require('../utils/response');
+
+const isCommonAreaRequest = (item) =>
+  String(item?.property?.complaintScope || '').toLowerCase().includes('common');
+
+function sanitizeCommonAreaForResident(item) {
+  const obj = typeof item?.toObject === 'function' ? item.toObject() : { ...item };
+  if (!isCommonAreaRequest(obj)) {
+    return obj;
+  }
+
+  // While open/in-progress between RWA & Agency, resident only sees initial submission state (no intermediate RWA/Agent updates)
+  if (obj.status !== SERVICE_REQUEST_STATUS.CLOSED) {
+    return {
+      ...obj,
+      status: SERVICE_REQUEST_STATUS.PENDING,
+      workOrderIds: [],
+      approval: { required: true, status: 'PENDING' },
+      history: Array.isArray(obj.history) && obj.history.length > 0 ? [obj.history[0]] : [],
+      redactedUntilClosed: true
+    };
+  }
+
+  // Once CLOSED, notify/show resident ONLY completion + Thank You message
+  return {
+    ...obj,
+    status: SERVICE_REQUEST_STATUS.CLOSED,
+    workOrderIds: [],
+    history: Array.isArray(obj.history)
+      ? obj.history.filter((h, idx) => idx === 0 || h.toStatus === SERVICE_REQUEST_STATUS.CLOSED)
+      : [],
+    thankYouMessage: `Thank you! Your common area request (${obj.publicId}) has been completed.`
+  };
+}
 
 class ServiceRequestController {
   static async list(req, res) {
     const filters = { ...req.query };
     if (req.user?.role === ROLES.RESIDENT) {
       filters.householdId = req.user.householdId || '__NONE__';
+    } else if ([ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR].includes(req.user?.role)) {
+      filters.excludePendingApproval = true;
     }
     const result = await ServiceRequestService.list(filters, req.query);
-    return sendSuccess(res, result.items, 200, { pagination: result.pagination });
+    const items =
+      req.user?.role === ROLES.RESIDENT
+        ? result.items.map(sanitizeCommonAreaForResident)
+        : result.items;
+    return sendSuccess(res, items, 200, { pagination: result.pagination });
   }
 
   static async getById(req, res) {
@@ -21,6 +60,13 @@ class ServiceRequestController {
       if (!sameHousehold && !sameUser) {
         throw ApiError.forbidden('You are not authorized to access another household service request.');
       }
+      return sendSuccess(res, sanitizeCommonAreaForResident(item), 200);
+    }
+    if (
+      [ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR].includes(req.user?.role) &&
+      item.status === SERVICE_REQUEST_STATUS.PENDING_APPROVAL
+    ) {
+      throw ApiError.forbidden('Common area service request is awaiting RWA approval.');
     }
     return sendSuccess(res, item, 200);
   }
