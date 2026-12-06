@@ -2,6 +2,7 @@ const GatePassRequest = require('../models/GatePassRequest.model');
 const GatePass = require('../models/GatePass.model');
 const { GATE_PASS_REQUEST_STATUS, GATE_PASS_STATUS } = require('../config/constants');
 const ApprovalPolicyBusinessService = require('../business-services/approval-policy.business-service');
+const AccessDecisionBusinessService = require('../business-services/access-decision.business-service');
 const AuditService = require('./audit.service');
 const OutboxService = require('./outbox.service');
 const ApiError = require('../utils/ApiError');
@@ -117,6 +118,7 @@ class GatePassService {
    * Approve a gate pass request and issue the pass
    */
   static async approveRequest(requestId, user) {
+    AccessDecisionBusinessService.assertGuardCannotSelfApprove(user);
     const query = requestId.startsWith('GPR-') ? { publicId: requestId } : { _id: requestId };
     const request = await GatePassRequest.findOne(query);
     if (!request) {

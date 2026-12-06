@@ -1,14 +1,27 @@
 const ServiceRequestService = require('../services/service-request.service');
+const { ROLES } = require('../config/constants');
+const ApiError = require('../utils/ApiError');
 const { sendSuccess } = require('../utils/response');
 
 class ServiceRequestController {
   static async list(req, res) {
-    const result = await ServiceRequestService.list(req.query, req.query);
+    const filters = { ...req.query };
+    if (req.user?.role === ROLES.RESIDENT) {
+      filters.householdId = req.user.householdId || '__NONE__';
+    }
+    const result = await ServiceRequestService.list(filters, req.query);
     return sendSuccess(res, result.items, 200, { pagination: result.pagination });
   }
 
   static async getById(req, res) {
     const item = await ServiceRequestService.getById(req.params.id);
+    if (req.user?.role === ROLES.RESIDENT) {
+      const sameHousehold = req.user.householdId && item.property?.householdId === req.user.householdId;
+      const sameUser = item.requester?.userId === req.user.userId;
+      if (!sameHousehold && !sameUser) {
+        throw ApiError.forbidden('You are not authorized to access another household service request.');
+      }
+    }
     return sendSuccess(res, item, 200);
   }
 

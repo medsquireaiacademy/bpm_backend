@@ -1,5 +1,7 @@
 const GatePassService = require('../services/gate-pass.service');
 const GatePassRequest = require('../models/GatePassRequest.model');
+const { ROLES } = require('../config/constants');
+const ApiError = require('../utils/ApiError');
 const { sendSuccess } = require('../utils/response');
 const { getPaginationParams, buildPaginationMeta } = require('../utils/pagination');
 
@@ -14,6 +16,9 @@ class GatePassController {
     const filter = {};
     if (req.query.status) filter.status = req.query.status;
     if (req.query.propertyId) filter.propertyId = req.query.propertyId;
+    if (req.user?.role === ROLES.RESIDENT) {
+      filter.householdId = req.user.householdId || '__NONE__';
+    }
 
     const [items, total] = await Promise.all([
       GatePassRequest.find(filter)
@@ -31,6 +36,14 @@ class GatePassController {
   static async getRequestById(req, res) {
     const query = req.params.id.startsWith('GPR-') ? { publicId: req.params.id } : { _id: req.params.id };
     const item = await GatePassRequest.findOne(query).populate('issuedPassId');
+    if (item && req.user?.role === ROLES.RESIDENT) {
+      const sameHousehold = req.user.householdId && item.householdId === req.user.householdId;
+      const sameFlat = req.user.flatNumber && item.flatNumber === req.user.flatNumber;
+      const sameUser = item.requestedBy?.userId === req.user.userId;
+      if (!sameHousehold && !sameFlat && !sameUser) {
+        throw ApiError.forbidden('You are not authorized to access another household gate pass request.');
+      }
+    }
     return sendSuccess(res, item, 200);
   }
 
@@ -45,12 +58,23 @@ class GatePassController {
   }
 
   static async listPasses(req, res) {
-    const result = await GatePassService.list(req.query, req.query);
+    const filters = { ...req.query };
+    if (req.user?.role === ROLES.RESIDENT) {
+      filters.householdId = req.user.householdId || '__NONE__';
+    }
+    const result = await GatePassService.list(filters, req.query);
     return sendSuccess(res, result.items, 200, { pagination: result.pagination });
   }
 
   static async getPassById(req, res) {
     const item = await GatePassService.getById(req.params.id);
+    if (req.user?.role === ROLES.RESIDENT) {
+      const sameHousehold = req.user.householdId && item.householdId === req.user.householdId;
+      const sameFlat = req.user.flatNumber && item.flatNumber === req.user.flatNumber;
+      if (!sameHousehold && !sameFlat) {
+        throw ApiError.forbidden('You are not authorized to access another household gate pass.');
+      }
+    }
     return sendSuccess(res, item, 200);
   }
 

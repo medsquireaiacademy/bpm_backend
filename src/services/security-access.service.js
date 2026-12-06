@@ -15,8 +15,6 @@ class SecurityAccessService {
    * Guard registers visitor arrival at the gate (requires resident approval)
    */
   static async registerVisitorArrival(payload, guardUser) {
-    AccessDecisionBusinessService.assertGuardCannotSelfApprove(guardUser);
-
     const publicId = await GatePassService.generateRequestId();
     const propertyId = payload.propertyId || guardUser.propertyId || 'PROP-SECURITY-01';
 
