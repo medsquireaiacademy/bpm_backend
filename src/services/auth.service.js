@@ -7,17 +7,21 @@ const AuditService = require('./audit.service');
 
 class AuthService {
   /**
-   * Authenticate user with email and password
+   * Authenticate user with email or phone number and password
    */
-  static async login(email, password) {
-    const user = await User.findOne({ email: email.toLowerCase() });
+  static async login(identifier, password) {
+    const query = typeof identifier === 'string'
+      ? (/^\d{10}$/.test(identifier) ? { phone: identifier } : { email: identifier.toLowerCase() })
+      : (identifier?.phone ? { phone: identifier.phone } : { email: identifier?.email?.toLowerCase() });
+
+    const user = await User.findOne(query);
     if (!user || !user.active) {
-      throw ApiError.unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
+      throw ApiError.unauthorized('Incorrect email or password', 'INVALID_CREDENTIALS');
     }
 
     const isValid = await comparePassword(password, user.passwordHash);
     if (!isValid) {
-      throw ApiError.unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
+      throw ApiError.unauthorized('Incorrect email or password', 'INVALID_CREDENTIALS');
     }
 
     const tokenPayload = {

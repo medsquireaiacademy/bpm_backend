@@ -3,8 +3,8 @@ const { sendSuccess } = require('../utils/response');
 
 class AuthController {
   static async login(req, res) {
-    const { email, password } = req.body;
-    const result = await AuthService.login(email, password);
+    const { email, phone, password } = req.body;
+    const result = await AuthService.login({ email, phone }, password);
     return sendSuccess(res, result, 200);
   }
 
