@@ -2,9 +2,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const mongoose = require('mongoose');
+const jwt = require('jsonwebtoken');
 
 const app = require('../src/app');
 const { connectDatabase } = require('../src/config/database');
+const { JWT_SECRET } = require('../src/config/env');
 
 let server;
 let baseUrl;
@@ -13,8 +15,42 @@ let residentToken;
 let techToken;
 let guardToken;
 
+const signSqlStyleToken = (claims) =>
+  jwt.sign(claims, JWT_SECRET, { expiresIn: '1h' });
+
 test.before(async () => {
   await connectDatabase();
+  adminToken = signSqlStyleToken({
+    userId: '4',
+    email: 'admin@beeproperty.com',
+    name: 'John Doe (Agency Admin)',
+    role: 'AGENCY_ADMIN',
+    propertyId: '1'
+  });
+  residentToken = signSqlStyleToken({
+    userId: '2',
+    email: 'resident@beeproperty.com',
+    name: 'Rajesh Kumar',
+    role: 'RESIDENT',
+    propertyId: '1',
+    householdId: 'flat-202',
+    flatNumber: '202'
+  });
+  techToken = signSqlStyleToken({
+    userId: 'TECH-002',
+    email: 'tech@beeproperty.com',
+    name: 'Vikram Sharma',
+    role: 'TECHNICIAN',
+    propertyId: '1'
+  });
+  guardToken = signSqlStyleToken({
+    userId: '6',
+    email: 'guard@beeproperty.com',
+    name: 'Ramesh Guard',
+    role: 'SECURITY_GUARD',
+    propertyId: '1'
+  });
+
   server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, resolve));
   const port = server.address().port;
@@ -51,39 +87,20 @@ test('GET /health/ready returns 200 and database connected', async () => {
   assert.equal(body.database, 'CONNECTED');
 });
 
-test('POST /api/v1/auth/login logs in users and generates JWT', async () => {
-  // Admin login
-  const adminRes = await request('POST', '/api/v1/auth/login', {
+test('POST /api/v1/auth/login is disabled (410) and GET /api/v1/auth/me reads SQL JWT claims', async () => {
+  const loginRes = await request('POST', '/api/v1/auth/login', {
     email: 'admin@beeproperty.com',
     password: 'admin123'
   });
-  assert.equal(adminRes.status, 200);
-  assert.ok(adminRes.body.data.accessToken);
-  adminToken = adminRes.body.data.accessToken;
+  assert.equal(loginRes.status, 410);
+  assert.equal(loginRes.body.error.code, 'SQL_AUTH_ONLY');
 
-  // Resident login
-  const residentRes = await request('POST', '/api/v1/auth/login', {
-    email: 'resident@beeproperty.com',
-    password: 'password123'
+  const meRes = await request('GET', '/api/v1/auth/me', null, {
+    Authorization: `Bearer ${residentToken}`
   });
-  assert.equal(residentRes.status, 200);
-  residentToken = residentRes.body.data.accessToken;
-
-  // Tech login
-  const techRes = await request('POST', '/api/v1/auth/login', {
-    email: 'tech@beeproperty.com',
-    password: 'password123'
-  });
-  assert.equal(techRes.status, 200);
-  techToken = techRes.body.data.accessToken;
-
-  // Guard login
-  const guardRes = await request('POST', '/api/v1/auth/login', {
-    email: 'guard@beeproperty.com',
-    password: 'password123'
-  });
-  assert.equal(guardRes.status, 200);
-  guardToken = guardRes.body.data.accessToken;
+  assert.equal(meRes.status, 200);
+  assert.equal(meRes.body.data.role, 'RESIDENT');
+  assert.equal(meRes.body.data.email, 'resident@beeproperty.com');
 });
 
 test('POST /api/v1/integrations/residence/service-requests creates request with idempotency', async () => {
@@ -226,7 +243,7 @@ test('Gate Pass creation, verification by Guard, and check-in', async () => {
     '/api/v1/gate-passes/requests',
     {
       requestType: 'RESIDENT_GUEST',
-      propertyId: 'PROP-01',
+      propertyId: '1',
       validUntil: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
       visitor: {
         name: 'Guest Alice',

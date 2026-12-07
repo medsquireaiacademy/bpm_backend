@@ -3,9 +3,8 @@ const { sendSuccess } = require('../utils/response');
 
 class AuthController {
   static async login(req, res) {
-    const { email, phone, password } = req.body;
-    const result = await AuthService.login({ email, phone }, password);
-    return sendSuccess(res, result, 200);
+    await AuthService.login();
+    return sendSuccess(res, null, 410);
   }
 
   static async refresh(req, res) {
@@ -15,7 +14,7 @@ class AuthController {
   }
 
   static async me(req, res) {
-    const profile = await AuthService.getProfile(req.user.userId);
+    const profile = await AuthService.getProfile(req.user);
     return sendSuccess(res, profile, 200);
   }
 

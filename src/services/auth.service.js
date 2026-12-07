@@ -1,105 +1,62 @@
 const jwt = require('jsonwebtoken');
-const User = require('../models/User.model');
 const { JWT_SECRET, JWT_EXPIRES_IN, JWT_REFRESH_SECRET, JWT_REFRESH_EXPIRES_IN } = require('../config/env');
-const { comparePassword } = require('../utils/crypto');
 const ApiError = require('../utils/ApiError');
-const AuditService = require('./audit.service');
 
 class AuthService {
   /**
-   * Authenticate user with email or phone number and password
+   * REST credential login is permanently disabled.
+   * All authentication must go through the SQL Web API (/api/Auth/login or /api/Auth/otp-login).
    */
-  static async login(identifier, password) {
-    const query = typeof identifier === 'string'
-      ? (/^\d{10}$/.test(identifier) ? { phone: identifier } : { email: identifier.toLowerCase() })
-      : (identifier?.phone ? { phone: identifier.phone } : { email: identifier?.email?.toLowerCase() });
-
-    const user = await User.findOne(query);
-    if (!user || !user.active) {
-      throw ApiError.unauthorized('Incorrect email or password', 'INVALID_CREDENTIALS');
-    }
-
-    const isValid = await comparePassword(password, user.passwordHash);
-    if (!isValid) {
-      throw ApiError.unauthorized('Incorrect email or password', 'INVALID_CREDENTIALS');
-    }
-
-    const tokenPayload = {
-      userId: user.userId,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-      propertyId: user.propertyId,
-      householdId: user.householdId,
-      flatNumber: user.flatNumber
-    };
-
-    const accessToken = jwt.sign(tokenPayload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
-    const refreshToken = jwt.sign({ userId: user.userId }, JWT_REFRESH_SECRET, { expiresIn: JWT_REFRESH_EXPIRES_IN });
-
-    await AuditService.log({
-      aggregateType: 'User',
-      aggregateId: user.userId,
-      actorId: user.userId,
-      action: 'LOGIN',
-      metadata: { role: user.role }
-    });
-
-    return {
-      accessToken,
-      refreshToken,
-      user: {
-        userId: user.userId,
-        email: user.email,
-        name: user.name,
-        role: user.role,
-        propertyId: user.propertyId,
-        householdId: user.householdId,
-        apartmentName: user.apartmentName,
-        flatNumber: user.flatNumber,
-        skills: user.skills
-      }
-    };
+  static async login() {
+    throw new ApiError(
+      410,
+      'REST credential login is disabled. Authenticate exclusively against SQL Auth API (/api/Auth/login).',
+      'SQL_AUTH_ONLY'
+    );
   }
 
   /**
-   * Refresh an access token
+   * Refresh an access token using a SQL-issued refresh JWT (stateless, no MongoDB user lookup)
    */
   static async refreshAccessToken(refreshToken) {
     try {
       const decoded = jwt.verify(refreshToken, JWT_REFRESH_SECRET);
-      const user = await User.findOne({ userId: decoded.userId, active: true });
-      if (!user) {
-        throw ApiError.unauthorized('User no longer exists or is inactive', 'USER_NOT_FOUND');
-      }
-
       const tokenPayload = {
-        userId: user.userId,
-        email: user.email,
-        name: user.name,
-        role: user.role,
-        propertyId: user.propertyId,
-        householdId: user.householdId,
-        flatNumber: user.flatNumber
+        userId: decoded.userId || decoded.id,
+        email: decoded.email,
+        name: decoded.name,
+        role: decoded.role,
+        propertyId: decoded.propertyId || '1',
+        householdId: decoded.householdId,
+        flatNumber: decoded.flatNumber,
+        apartmentName: decoded.apartmentName
       };
 
       const accessToken = jwt.sign(tokenPayload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
       return { accessToken };
-    } catch (err) {
+    } catch {
       throw ApiError.unauthorized('Invalid or expired refresh token', 'INVALID_REFRESH_TOKEN');
     }
   }
 
   /**
-   * Get user profile by userId
+   * Return profile directly from verified SQL JWT claims (no MongoDB user collection)
    */
-  static async getProfile(userId) {
-    const user = await User.findOne({ userId }).lean();
-    if (!user) {
-      throw ApiError.notFound('User not found');
+  static async getProfile(userClaims) {
+    if (!userClaims) {
+      throw ApiError.unauthorized('Authentication claims missing', 'UNAUTHENTICATED');
     }
-    delete user.passwordHash;
-    return user;
+
+    return {
+      userId: userClaims.userId || userClaims.id,
+      email: userClaims.email,
+      name: userClaims.name,
+      role: userClaims.role,
+      propertyId: userClaims.propertyId || '1',
+      householdId: userClaims.householdId || null,
+      flatNumber: userClaims.flatNumber || null,
+      apartmentName: userClaims.apartmentName || null
+    };
   }
 }
 

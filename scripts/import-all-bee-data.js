@@ -12,8 +12,9 @@ const { ROLES, SERVICE_REQUEST_STATUS, WORK_ORDER_STATUS, ASSIGNMENT_STATUS, GAT
 const { hashPassword, sha256 } = require('../src/utils/crypto');
 
 const importAllData = async () => {
-  await connectDatabase();
-  console.log('[Importer] Starting comprehensive BEE data import...');
+  console.error('[Importer] Disabled: User logins are stored exclusively in SQL Server ([Auth].[Users]), and MongoDB only seeds Security & Residence Gate Permission Request data via `npm run seed`.');
+  process.exit(1);
+};
 
   // Load JSON fixtures
   const basePath = 'E:/Bee_applications';

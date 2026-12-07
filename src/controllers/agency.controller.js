@@ -1,8 +1,7 @@
 const ServiceRequestService = require('../services/service-request.service');
 const WorkOrderService = require('../services/work-order.service');
-const User = require('../models/User.model');
 const ApiError = require('../utils/ApiError');
-const { ROLES, SERVICE_REQUEST_STATUS } = require('../config/constants');
+const { SERVICE_REQUEST_STATUS } = require('../config/constants');
 const { sendSuccess } = require('../utils/response');
 
 class AgencyController {
@@ -26,10 +25,33 @@ class AgencyController {
   }
 
   static async listTechnicians(req, res) {
-    const technicians = await User.find({ role: ROLES.TECHNICIAN, active: true })
-      .select('userId name phone role skills propertyId')
-      .lean();
-    return sendSuccess(res, technicians, 200);
+    const webApiBase = (process.env.WEB_API_BASE || 'http://bpm.runasp.net').replace(/\/+$/, '');
+    try {
+      const upstream = await fetch(`${webApiBase}/api/Agency`, {
+        signal: AbortSignal.timeout(4000)
+      });
+      if (!upstream.ok) {
+        return sendSuccess(res, [], 200);
+      }
+      const payload = await upstream.json();
+      const agencies = Array.isArray(payload?.data) ? payload.data : Array.isArray(payload) ? payload : [];
+      const technicians = agencies.flatMap((agency) =>
+        Array.isArray(agency.personnel)
+          ? agency.personnel.map((person) => ({
+              userId: person.employeeId || person.id || `${agency.id}-${person.name}`,
+              name: person.name,
+              phone: person.phone || '',
+              role: person.role || 'TECHNICIAN',
+              skills: person.skills || [],
+              agencyId: agency.id,
+              agencyName: agency.name
+            }))
+          : []
+      );
+      return sendSuccess(res, technicians, 200);
+    } catch {
+      return sendSuccess(res, [], 200);
+    }
   }
 }
 
