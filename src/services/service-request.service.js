@@ -79,8 +79,8 @@ class ServiceRequestService {
       property: {
         propertyId,
         householdId: payload.householdId,
-        apartmentName: payload.location?.apartmentName || 'Bee Hive Residency',
-        tower: payload.location?.tower || payload.location?.towerName || 'Tower A',
+        apartmentName: payload.location?.apartmentName || '',
+        tower: payload.location?.tower || payload.location?.towerName || '',
         floor: String(payload.location?.floor || ''),
         flatNumber: String(payload.location?.flatNumber || ''),
         placeName: payload.location?.placeName || '',
@@ -185,7 +185,7 @@ class ServiceRequestService {
       },
       property: {
         propertyId,
-        apartmentName: payload.apartmentName || 'Golden Apartment',
+        apartmentName: payload.apartmentName || '',
         tower: payload.location?.towerName || payload.location?.towerId || '',
         floor: String(payload.location?.floor || ''),
         placeName: payload.location?.placeName || '',
