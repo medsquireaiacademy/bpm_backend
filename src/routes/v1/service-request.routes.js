@@ -13,16 +13,16 @@ router.use(authenticate);
 router.get('/', asyncHandler(ServiceRequestController.list));
 router.get('/:id', asyncHandler(ServiceRequestController.getById));
 
-// RWA / Admin Approvals
+// RWA President & Vice President Approvals
 router.post(
   '/:id/approve',
-  authorize(ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT, ROLES.RWA_MANAGER, ROLES.AGENCY_ADMIN),
+  authorize(ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT),
   asyncHandler(ServiceRequestController.approve)
 );
 
 router.post(
   '/:id/reject',
-  authorize(ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT, ROLES.RWA_MANAGER, ROLES.AGENCY_ADMIN),
+  authorize(ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT),
   asyncHandler(ServiceRequestController.reject)
 );
 

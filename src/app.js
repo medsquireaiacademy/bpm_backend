@@ -26,7 +26,7 @@ app.use(
   cors({
     origin: CORS_ORIGIN === '*' ? '*' : CORS_ORIGIN,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'x-client-id', 'Idempotency-Key', 'Accept', 'Origin', 'X-Requested-With'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-client-id', 'x-client-secret', 'x-user-role', 'Idempotency-Key', 'Accept', 'Origin', 'X-Requested-With'],
     exposedHeaders: ['x-request-id']
   })
 );

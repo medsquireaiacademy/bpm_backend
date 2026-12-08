@@ -164,23 +164,21 @@ class ServiceRequestService {
     const priority = this.normalizePriority(payload.priority);
     const propertyId = payload.propertyId || payload.apartmentId || 'PROP-RWA-01';
 
-    const approvalPolicy = ApprovalPolicyBusinessService.evaluateServiceRequestApproval({
-      source: SOURCES.RWA,
-      complaintScope: payload.complaintScope,
-      requiresApproval: payload.requiresApproval,
-      priority
-    });
-
-    const initialStatus = approvalPolicy.required
-      ? SERVICE_REQUEST_STATUS.PENDING_APPROVAL
-      : SERVICE_REQUEST_STATUS.PENDING;
+    const initialStatus = SERVICE_REQUEST_STATUS.APPROVED;
+    const approvalData = {
+      required: false,
+      status: 'APPROVED',
+      approvedBy: payload.submittedById || actor.userId || 'RWA-USER',
+      approvedAt: new Date(),
+      reason: 'Directly approved upon RWA member submission'
+    };
 
     const serviceRequest = await ServiceRequest.create({
       publicId,
       source: {
         application: SOURCES.RWA,
         sourceRequestId: payload.sourceRequestId,
-        sourceStatus: payload.requiresApproval ? 'Pending Approval' : 'Approved',
+        sourceStatus: 'Approved',
         sourceCreatedAt: new Date()
       },
       property: {
@@ -194,7 +192,7 @@ class ServiceRequestService {
       },
       requester: {
         userId: payload.submittedById || actor.userId || 'RWA-USER',
-        role: payload.submittedByRole || 'Tenant'
+        role: payload.submittedByRole || 'RWA_MEMBER'
       },
       classification: {
         category: payload.category,
@@ -204,7 +202,7 @@ class ServiceRequestService {
       description: payload.description,
       priority,
       status: initialStatus,
-      approval: approvalPolicy,
+      approval: approvalData,
       attachments: (payload.attachments || []).map((att, idx) => ({
         attachmentId: att.id || `att_${idx}`,
         url: att.url || att.photoUrl,
@@ -215,7 +213,7 @@ class ServiceRequestService {
           action: 'CREATED_FROM_RWA',
           toStatus: initialStatus,
           performedBy: actor.userId || payload.submittedById || 'RWA',
-          reason: approvalPolicy.required ? 'Pending RWA administrative approval' : 'Intake accepted',
+          reason: 'Directly approved & moved to Agency by RWA member',
           timestamp: new Date()
         }
       ]
@@ -231,14 +229,14 @@ class ServiceRequestService {
     });
 
     await OutboxService.publish({
-      eventType: 'service-request.created',
+      eventType: 'service-request.approved',
       aggregateType: 'ServiceRequest',
       aggregateId: serviceRequest.publicId,
       payload: {
         publicId: serviceRequest.publicId,
         source: serviceRequest.source,
         status: serviceRequest.status,
-        requiresApproval: approvalPolicy.required
+        requiresApproval: false
       },
       destination: 'AGENCY'
     });

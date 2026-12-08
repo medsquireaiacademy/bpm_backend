@@ -6,6 +6,9 @@ class ApprovalPolicyBusinessService {
    * Evaluates if a service request requires explicit RWA/Admin approval
    */
   static evaluateServiceRequestApproval({ source, complaintScope, requiresApproval, priority }) {
+    if (String(source || '').toUpperCase() === 'RWA') {
+      return { required: false, status: 'APPROVED' };
+    }
     if (requiresApproval === true) {
       return { required: true, status: 'PENDING' };
     }
@@ -21,13 +24,10 @@ class ApprovalPolicyBusinessService {
   static assertCanApproveServiceRequest(user) {
     const approverRoles = [
       ROLES.RWA_PRESIDENT,
-      ROLES.RWA_VICE_PRESIDENT,
-      ROLES.RWA_MANAGER,
-      ROLES.AGENCY_ADMIN,
-      ROLES.SYSTEM_CLIENT
+      ROLES.RWA_VICE_PRESIDENT
     ];
     if (!approverRoles.includes(user.role)) {
-      throw ApiError.forbidden(`Role '${user.role}' is not authorized to approve or reject service requests`);
+      throw ApiError.forbidden(`Role '${user.role}' is not authorized to approve or reject service requests. Only President and Vice President can approve.`);
     }
   }
 
