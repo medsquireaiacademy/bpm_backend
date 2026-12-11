@@ -56,6 +56,15 @@ const serviceRequestSchema = new Schema(
       date: { type: String },
       timeSlot: { type: String }
     },
+    assignedAgency: {
+      agencyId: { type: String, index: true },
+      agencyName: { type: String, trim: true },
+      agencyEmail: { type: String, trim: true },
+      agencyPhone: { type: String, trim: true },
+      matchedCategory: { type: String, trim: true },
+      routingReason: { type: String, trim: true },
+      routedAt: { type: Date }
+    },
     attachments: [
       {
         attachmentId: { type: String },

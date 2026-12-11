@@ -21,11 +21,12 @@ const createGatePassRequestSchema = z.object({
 
 const verifyGatePassSchema = z.object({
   token: z.string().optional(),
+  qrPayload: z.string().optional(),
   otp: z.string().optional(),
   gateId: z.string().optional().default('Main Gate'),
   propertyId: z.string().optional()
-}).refine(data => data.token || data.otp, {
-  message: 'Either token (QR string) or OTP must be provided'
+}).refine(data => data.token || data.qrPayload || data.otp, {
+  message: 'Either token / QR payload or OTP must be provided'
 });
 
 const gateAccessActionSchema = z.object({

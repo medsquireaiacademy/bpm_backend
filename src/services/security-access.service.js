@@ -23,7 +23,12 @@ class SecurityAccessService {
       source: { application: 'SECURITY' },
       requestType: 'SECURITY_ARRIVAL',
       propertyId,
+      householdId: payload.householdId || (payload.flatNumber ? `flat-${payload.flatNumber}` : undefined),
+      apartmentName: payload.apartmentName || '',
+      blockName: payload.blockName || '',
+      floorName: payload.floorName || '',
       flatNumber: payload.flatNumber,
+      residentName: payload.residentName || '',
       requestedBy: {
         userId: guardUser.userId,
         name: guardUser.name || 'Guard',
@@ -32,9 +37,11 @@ class SecurityAccessService {
       visitor: {
         name: payload.visitorName,
         phone: payload.phone,
+        organization: payload.organization || '',
         vehicleNumber: payload.vehicleNumber,
         purpose: payload.purpose || 'Visitor Arrival',
-        category: payload.category || 'VISITOR'
+        category: payload.category || 'VISITOR',
+        photoUrl: payload.photoUrl || ''
       },
       validFrom: new Date(),
       validUntil: new Date(Date.now() + 4 * 60 * 60 * 1000), // 4 hours window
@@ -112,21 +119,42 @@ class SecurityAccessService {
   /**
    * Verify gate pass token or OTP at the gate
    */
-  static async verifyPass({ token, otp, gateId = 'Main Gate', propertyId }, guardUser) {
-    let pass = null;
+  static async verifyPass({ token, qrPayload, otp, gateId = 'Main Gate', propertyId }, guardUser) {
+    let resolvedToken = token ? String(token).trim() : '';
+    let resolvedOtp = otp ? String(otp).trim() : '';
 
-    if (token) {
-      const hashed = sha256(token);
+    const rawQr = qrPayload ? String(qrPayload).trim() : resolvedToken;
+    if (rawQr && rawQr.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(rawQr);
+        if (parsed.token) resolvedToken = String(parsed.token).trim();
+        else if (parsed.otp && !resolvedOtp) resolvedOtp = String(parsed.otp).trim();
+      } catch {
+        // treat as raw token
+      }
+    }
+
+    let pass = null;
+    if (resolvedToken) {
+      const hashed = sha256(resolvedToken);
       pass = await GatePass.findOne({ tokenHash: hashed });
-    } else if (otp) {
-      const hashed = sha256(otp);
-      pass = await GatePass.findOne({ otpHash: hashed, status: GATE_PASS_STATUS.ACTIVE });
+      // Fallback: if guard pasted a numeric OTP into QR box, try OTP hash too
+      if (!pass && /^\d{4,6}$/.test(resolvedToken)) {
+        pass = await GatePass.findOne({ otpHash: sha256(resolvedToken) }).sort({ createdAt: -1 });
+        if (pass) {
+          resolvedOtp = resolvedToken;
+          resolvedToken = '';
+        }
+      }
+    } else if (resolvedOtp) {
+      const hashed = sha256(resolvedOtp);
+      pass = await GatePass.findOne({ otpHash: hashed }).sort({ createdAt: -1 });
     }
 
     const verification = GatePassVerificationBusinessService.verifyPass(pass, {
-      token,
-      otp,
-      propertyId: propertyId || (guardUser ? guardUser.propertyId : undefined)
+      token: resolvedToken || undefined,
+      otp: resolvedOtp || undefined,
+      propertyId: propertyId || undefined
     });
 
     // Record access attempt event
@@ -156,15 +184,31 @@ class SecurityAccessService {
     };
   }
 
+  static async resolvePassOrRequest(passId) {
+    if (passId.startsWith('GPR-')) {
+      const req = await GatePassRequest.findOne({ publicId: passId });
+      if (!req) throw ApiError.notFound('Gate pass request not found');
+      if (!req.issuedPassId) {
+        if (req.status === GATE_PASS_REQUEST_STATUS.REJECTED) {
+          throw ApiError.conflict('Entry denied: Resident rejected this arrival request.');
+        }
+        throw ApiError.conflict('Waiting for resident approval before gate entry.');
+      }
+      const linkedPass = await GatePass.findById(req.issuedPassId);
+      if (!linkedPass) throw ApiError.notFound('Issued gate pass not found');
+      return linkedPass;
+    }
+    const query = passId.startsWith('GP-') ? { publicId: passId } : { _id: passId };
+    const pass = await GatePass.findOne(query);
+    if (!pass) throw ApiError.notFound('Gate pass not found');
+    return pass;
+  }
+
   /**
    * Check in / grant entry at gate
    */
   static async checkIn(passId, { gateId = 'Main Gate', remarks }, guardUser) {
-    const query = passId.startsWith('GP-') ? { publicId: passId } : { _id: passId };
-    const pass = await GatePass.findOne(query);
-    if (!pass) {
-      throw ApiError.notFound('Gate pass not found');
-    }
+    const pass = await this.resolvePassOrRequest(passId);
 
     const verification = GatePassVerificationBusinessService.verifyPass(pass);
     if (!verification.allowed) {
@@ -172,6 +216,7 @@ class SecurityAccessService {
     }
 
     pass.entryCount += 1;
+    pass.checkedInAt = pass.checkedInAt || new Date();
     if (pass.usagePolicy === 'SINGLE_ENTRY') {
       pass.status = GATE_PASS_STATUS.USED;
     }
@@ -204,11 +249,9 @@ class SecurityAccessService {
    * Check out / record departure at gate
    */
   static async checkOut(passId, { gateId = 'Main Gate', remarks }, guardUser) {
-    const query = passId.startsWith('GP-') ? { publicId: passId } : { _id: passId };
-    const pass = await GatePass.findOne(query);
-    if (!pass) {
-      throw ApiError.notFound('Gate pass not found');
-    }
+    const pass = await this.resolvePassOrRequest(passId);
+    pass.checkedOutAt = new Date();
+    await pass.save();
 
     const event = await GateAccessEvent.create({
       passId: pass._id,

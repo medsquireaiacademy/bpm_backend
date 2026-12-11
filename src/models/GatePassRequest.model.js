@@ -17,7 +17,10 @@ const gatePassRequestSchema = new Schema(
     propertyId: { type: String, required: true, index: true },
     householdId: { type: String, index: true },
     apartmentName: { type: String },
+    blockName: { type: String },
+    floorName: { type: String },
     flatNumber: { type: String },
+    residentName: { type: String },
     requestedBy: {
       userId: { type: String, required: true },
       name: { type: String },
@@ -29,7 +32,8 @@ const gatePassRequestSchema = new Schema(
       organization: { type: String, trim: true },
       category: { type: String },
       vehicleNumber: { type: String, trim: true },
-      purpose: { type: String, trim: true }
+      purpose: { type: String, trim: true },
+      photoUrl: { type: String }
     },
     technician: {
       technicianId: { type: String },

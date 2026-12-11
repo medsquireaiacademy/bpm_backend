@@ -20,7 +20,24 @@ class AccessDecisionBusinessService {
     }
 
     if (user.role === ROLES.RESIDENT) {
-      if (accessRequest.flatNumber && user.flatNumber && accessRequest.flatNumber !== user.flatNumber) {
+      if (
+        accessRequest.propertyId &&
+        user.propertyId &&
+        String(accessRequest.propertyId) !== String(user.propertyId)
+      ) {
+        throw ApiError.forbidden('Residents can only approve or reject access requests for their own apartment property.');
+      }
+
+      const sameHousehold =
+        accessRequest.householdId &&
+        user.householdId &&
+        String(accessRequest.householdId) === String(user.householdId);
+      const sameFlat =
+        accessRequest.flatNumber &&
+        user.flatNumber &&
+        String(accessRequest.flatNumber).trim().toLowerCase() === String(user.flatNumber).trim().toLowerCase();
+
+      if (!sameHousehold && !sameFlat) {
         throw ApiError.forbidden('Residents can only approve or reject access requests for their own flat.');
       }
       return;

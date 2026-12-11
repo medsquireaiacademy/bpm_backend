@@ -17,7 +17,14 @@ class GatePassController {
     if (req.query.status) filter.status = req.query.status;
     if (req.query.propertyId) filter.propertyId = req.query.propertyId;
     if (req.user?.role === ROLES.RESIDENT) {
-      filter.householdId = req.user.householdId || '__NONE__';
+      const flatOr = [];
+      if (req.user.householdId) flatOr.push({ householdId: String(req.user.householdId) });
+      if (req.user.flatNumber) flatOr.push({ flatNumber: String(req.user.flatNumber) });
+      if (req.user.userId) flatOr.push({ 'requestedBy.userId': String(req.user.userId) });
+      const andClauses = [];
+      if (req.user.propertyId) andClauses.push({ propertyId: String(req.user.propertyId) });
+      andClauses.push({ $or: flatOr.length > 0 ? flatOr : [{ householdId: '__NONE__' }] });
+      filter.$and = andClauses;
     }
 
     const [items, total] = await Promise.all([
@@ -37,10 +44,15 @@ class GatePassController {
     const query = req.params.id.startsWith('GPR-') ? { publicId: req.params.id } : { _id: req.params.id };
     const item = await GatePassRequest.findOne(query).populate('issuedPassId');
     if (item && req.user?.role === ROLES.RESIDENT) {
-      const sameHousehold = req.user.householdId && item.householdId === req.user.householdId;
-      const sameFlat = req.user.flatNumber && item.flatNumber === req.user.flatNumber;
+      const sameProperty =
+        !req.user.propertyId || !item.propertyId || String(item.propertyId) === String(req.user.propertyId);
+      const sameHousehold = req.user.householdId && String(item.householdId) === String(req.user.householdId);
+      const sameFlat =
+        req.user.flatNumber &&
+        item.flatNumber &&
+        String(item.flatNumber).trim().toLowerCase() === String(req.user.flatNumber).trim().toLowerCase();
       const sameUser = item.requestedBy?.userId === req.user.userId;
-      if (!sameHousehold && !sameFlat && !sameUser) {
+      if (!sameProperty || (!sameHousehold && !sameFlat && !sameUser)) {
         throw ApiError.forbidden('You are not authorized to access another household gate pass request.');
       }
     }
@@ -60,7 +72,11 @@ class GatePassController {
   static async listPasses(req, res) {
     const filters = { ...req.query };
     if (req.user?.role === ROLES.RESIDENT) {
-      filters.householdId = req.user.householdId || '__NONE__';
+      filters.residentScope = {
+        propertyId: req.user.propertyId ? String(req.user.propertyId) : undefined,
+        householdId: req.user.householdId ? String(req.user.householdId) : undefined,
+        flatNumber: req.user.flatNumber ? String(req.user.flatNumber) : undefined
+      };
     }
     const result = await GatePassService.list(filters, req.query);
     return sendSuccess(res, result.items, 200, { pagination: result.pagination });
@@ -69,9 +85,14 @@ class GatePassController {
   static async getPassById(req, res) {
     const item = await GatePassService.getById(req.params.id);
     if (req.user?.role === ROLES.RESIDENT) {
-      const sameHousehold = req.user.householdId && item.householdId === req.user.householdId;
-      const sameFlat = req.user.flatNumber && item.flatNumber === req.user.flatNumber;
-      if (!sameHousehold && !sameFlat) {
+      const sameProperty =
+        !req.user.propertyId || !item.propertyId || String(item.propertyId) === String(req.user.propertyId);
+      const sameHousehold = req.user.householdId && String(item.householdId) === String(req.user.householdId);
+      const sameFlat =
+        req.user.flatNumber &&
+        item.flatNumber &&
+        String(item.flatNumber).trim().toLowerCase() === String(req.user.flatNumber).trim().toLowerCase();
+      if (!sameProperty || (!sameHousehold && !sameFlat)) {
         throw ApiError.forbidden('You are not authorized to access another household gate pass.');
       }
     }

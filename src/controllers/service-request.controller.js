@@ -1,4 +1,5 @@
 const ServiceRequestService = require('../services/service-request.service');
+const AgencyRoutingBusinessService = require('../business-services/agency-routing.business-service');
 const { ROLES, SERVICE_REQUEST_STATUS } = require('../config/constants');
 const ApiError = require('../utils/ApiError');
 const { sendSuccess } = require('../utils/response');
@@ -43,6 +44,16 @@ class ServiceRequestController {
       filters.householdId = req.user.householdId || '__NONE__';
     } else if ([ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR].includes(req.user?.role)) {
       filters.excludePendingApproval = true;
+      if (!filters.agencyId) {
+        const matchedAgency = await AgencyRoutingBusinessService.findAgencyForUser({
+          email: req.user.email,
+          phone: req.user.phone
+        });
+        if (matchedAgency) {
+          filters.agencyId = String(matchedAgency.id);
+          filters.agencyEmail = matchedAgency.email;
+        }
+      }
     }
     const result = await ServiceRequestService.list(filters, req.query);
     const items =
@@ -64,9 +75,9 @@ class ServiceRequestController {
     }
     if (
       [ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR].includes(req.user?.role) &&
-      item.status === SERVICE_REQUEST_STATUS.PENDING_APPROVAL
+      [SERVICE_REQUEST_STATUS.PENDING_APPROVAL, SERVICE_REQUEST_STATUS.REJECTED].includes(item.status)
     ) {
-      throw ApiError.forbidden('Common area service request is awaiting RWA approval.');
+      throw ApiError.forbidden('Common area service request has not been approved by RWA.');
     }
     return sendSuccess(res, item, 200);
   }

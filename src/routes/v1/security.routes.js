@@ -23,11 +23,14 @@ router.get(
   asyncHandler(async (req, res) => {
     const filter = {};
     if (req.query.status) filter.status = req.query.status;
+    if (req.query.propertyId) filter.propertyId = req.query.propertyId;
+    if (req.query.flatNumber) filter.flatNumber = req.query.flatNumber;
     if (req.query.communityId) filter.communityId = req.query.communityId;
     const requests = await GatePassRequest.find(filter)
       .sort({ createdAt: -1 })
       .limit(100)
-      .populate('issuedPassId');
+      .populate('issuedPassId', '-tokenHash -otpHash')
+      .lean();
     return sendSuccess(res, { items: requests }, 200);
   })
 );

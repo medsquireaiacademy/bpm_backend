@@ -179,7 +179,7 @@ class GatePassService {
   static async issuePassFromRequest(request, user) {
     const passPublicId = await this.generatePassId();
     const rawToken = generateRandomToken(16);
-    const rawOtp = generateNumericOtp(4);
+    const rawOtp = generateNumericOtp(6);
 
     let passType = 'GUEST';
     if (request.requestType === 'DELIVERY') passType = 'DELIVERY';
@@ -238,12 +238,17 @@ class GatePassService {
     return {
       publicId: pass.publicId,
       passType: pass.passType,
+      propertyId: pass.propertyId,
+      householdId: pass.householdId,
+      apartmentName: pass.apartmentName,
+      flatNumber: pass.flatNumber,
       visitor: pass.visitor,
       validFrom: pass.validFrom,
       validUntil: pass.validUntil,
       accessGate: pass.accessGate,
       token: rawToken, // Returned once upon issuance
       otp: rawOtp,     // Returned once upon issuance
+      qrPayload: JSON.stringify({ passId: pass.publicId, token: rawToken, otp: rawOtp }),
       status: pass.status
     };
   }
@@ -313,6 +318,16 @@ class GatePassService {
     if (filters.propertyId) mongoFilter.propertyId = filters.propertyId;
     if (filters.householdId) mongoFilter.householdId = filters.householdId;
     if (filters.passType) mongoFilter.passType = filters.passType;
+    if (filters.residentScope) {
+      const { propertyId: propId, householdId: hhId, flatNumber: flNo } = filters.residentScope;
+      const flatOr = [];
+      if (hhId) flatOr.push({ householdId: hhId });
+      if (flNo) flatOr.push({ flatNumber: flNo });
+      const andClauses = [];
+      if (propId) andClauses.push({ propertyId: propId });
+      andClauses.push({ $or: flatOr.length > 0 ? flatOr : [{ householdId: '__NONE__' }] });
+      mongoFilter.$and = andClauses;
+    }
 
     const [items, total] = await Promise.all([
       GatePass.find(mongoFilter)

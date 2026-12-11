@@ -1,5 +1,6 @@
 const ServiceRequestService = require('../services/service-request.service');
 const WorkOrderService = require('../services/work-order.service');
+const AgencyRoutingBusinessService = require('../business-services/agency-routing.business-service');
 const ApiError = require('../utils/ApiError');
 const { SERVICE_REQUEST_STATUS } = require('../config/constants');
 const { sendSuccess } = require('../utils/response');
@@ -7,6 +8,16 @@ const { sendSuccess } = require('../utils/response');
 class AgencyController {
   static async getQueue(req, res) {
     const filters = { ...req.query, excludePendingApproval: true };
+    if (!filters.agencyId && req.user) {
+      const matchedAgency = await AgencyRoutingBusinessService.findAgencyForUser({
+        email: req.user.email,
+        phone: req.user.phone
+      });
+      if (matchedAgency) {
+        filters.agencyId = String(matchedAgency.id);
+        filters.agencyEmail = matchedAgency.email;
+      }
+    }
     const result = await ServiceRequestService.list(filters, req.query);
     return sendSuccess(res, result.items, 200, { pagination: result.pagination });
   }
@@ -15,6 +26,9 @@ class AgencyController {
     const item = await ServiceRequestService.getById(req.params.id);
     if (item.status === SERVICE_REQUEST_STATUS.PENDING_APPROVAL) {
       throw ApiError.forbidden('Common area service request is awaiting RWA approval.');
+    }
+    if (item.status === SERVICE_REQUEST_STATUS.REJECTED) {
+      throw ApiError.forbidden('Service request was rejected by RWA and is not dispatched to Agency.');
     }
     return sendSuccess(res, item, 200);
   }

@@ -51,6 +51,8 @@ const gatePassSchema = new Schema(
     entryCount: { type: Number, default: 0 },
     issuedBy: { type: String, required: true },
     issuedAt: { type: Date, default: Date.now },
+    checkedInAt: { type: Date },
+    checkedOutAt: { type: Date },
     revokedBy: { type: String },
     revokedAt: { type: Date },
     revokeReason: { type: String }

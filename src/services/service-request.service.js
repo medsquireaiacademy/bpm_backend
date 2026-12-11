@@ -2,6 +2,7 @@ const ServiceRequest = require('../models/ServiceRequest.model');
 const { SERVICE_REQUEST_STATUS, PRIORITY, SOURCES } = require('../config/constants');
 const ApprovalPolicyBusinessService = require('../business-services/approval-policy.business-service');
 const WorkOrderLifecycleBusinessService = require('../business-services/work-order-lifecycle.business-service');
+const AgencyRoutingBusinessService = require('../business-services/agency-routing.business-service');
 const AuditService = require('./audit.service');
 const OutboxService = require('./outbox.service');
 const ApiError = require('../utils/ApiError');
@@ -68,6 +69,12 @@ class ServiceRequestService {
       ? SERVICE_REQUEST_STATUS.PENDING_APPROVAL
       : SERVICE_REQUEST_STATUS.PENDING;
 
+    const assignedAgency = await AgencyRoutingBusinessService.resolveAgencyForRequest({
+      category: payload.category,
+      propertyId,
+      apartmentName: payload.location?.apartmentName || ''
+    });
+
     const serviceRequest = await ServiceRequest.create({
       publicId,
       source: {
@@ -96,6 +103,7 @@ class ServiceRequestService {
         category: payload.category,
         serviceType: payload.serviceType || payload.category
       },
+      assignedAgency: assignedAgency || undefined,
       title: payload.title,
       description: payload.description,
       priority,
@@ -116,7 +124,11 @@ class ServiceRequestService {
           action: 'CREATED_FROM_RESIDENCE',
           toStatus: initialStatus,
           performedBy: actor.userId || payload.requesterId,
-          reason: approvalPolicy.required ? 'Submitted to RWA for common-area approval' : 'Submitted to estate desk',
+          reason: approvalPolicy.required
+            ? 'Submitted to RWA for common-area approval'
+            : assignedAgency?.agencyName
+              ? `Routed to ${assignedAgency.agencyName} (${payload.category})`
+              : 'Submitted to estate desk',
           timestamp: new Date()
         }
       ]
@@ -140,6 +152,8 @@ class ServiceRequestService {
         source: serviceRequest.source,
         status: serviceRequest.status,
         complaintScope: serviceRequest.property.complaintScope,
+        category: serviceRequest.classification?.category,
+        assignedAgency: serviceRequest.assignedAgency,
         title: serviceRequest.title
       },
       destination: approvalPolicy.required ? 'RWA' : 'AGENCY'
@@ -173,6 +187,12 @@ class ServiceRequestService {
       reason: 'Directly approved upon RWA member submission'
     };
 
+    const assignedAgency = await AgencyRoutingBusinessService.resolveAgencyForRequest({
+      category: payload.category,
+      propertyId,
+      apartmentName: payload.apartmentName || ''
+    });
+
     const serviceRequest = await ServiceRequest.create({
       publicId,
       source: {
@@ -198,6 +218,7 @@ class ServiceRequestService {
         category: payload.category,
         issueType: payload.issueType
       },
+      assignedAgency: assignedAgency || undefined,
       title: payload.title,
       description: payload.description,
       priority,
@@ -284,15 +305,31 @@ class ServiceRequestService {
 
     if (filters.status) mongoFilter.status = filters.status;
     if (filters.excludePendingApproval) {
+      const excluded = [SERVICE_REQUEST_STATUS.PENDING_APPROVAL, SERVICE_REQUEST_STATUS.REJECTED];
       mongoFilter.status = filters.status
-        ? { $eq: filters.status, $ne: SERVICE_REQUEST_STATUS.PENDING_APPROVAL }
-        : { $ne: SERVICE_REQUEST_STATUS.PENDING_APPROVAL };
+        ? { $eq: filters.status, $nin: excluded }
+        : { $nin: excluded };
     }
     if (filters.priority) mongoFilter.priority = filters.priority;
     if (filters.category) mongoFilter['classification.category'] = filters.category;
     if (filters.propertyId) mongoFilter['property.propertyId'] = filters.propertyId;
     if (filters.sourceApplication) mongoFilter['source.application'] = filters.sourceApplication;
     if (filters.householdId) mongoFilter['property.householdId'] = filters.householdId;
+
+    if (filters.agencyId || filters.agencyEmail) {
+      const agencyOr = [];
+      if (filters.agencyId) {
+        agencyOr.push({ 'assignedAgency.agencyId': String(filters.agencyId) });
+      }
+      if (filters.agencyEmail) {
+        agencyOr.push({ 'assignedAgency.agencyEmail': String(filters.agencyEmail).trim().toLowerCase() });
+      }
+      // Include legacy unrouted requests that don't yet have assignedAgency stamped
+      agencyOr.push({ 'assignedAgency.agencyId': { $exists: false } });
+      agencyOr.push({ 'assignedAgency.agencyId': null });
+      agencyOr.push({ 'assignedAgency.agencyId': '' });
+      mongoFilter.$and = [...(mongoFilter.$and || []), { $or: agencyOr }];
+    }
 
     const [items, total] = await Promise.all([
       ServiceRequest.find(mongoFilter)
@@ -324,6 +361,16 @@ class ServiceRequestService {
 
     const oldStatus = request.status;
     request.status = SERVICE_REQUEST_STATUS.APPROVED;
+    if (!request.assignedAgency?.agencyId) {
+      const routed = await AgencyRoutingBusinessService.resolveAgencyForRequest({
+        category: request.classification?.category,
+        propertyId: request.property?.propertyId,
+        apartmentName: request.property?.apartmentName
+      });
+      if (routed) {
+        request.assignedAgency = routed;
+      }
+    }
     request.approval = {
       required: true,
       status: 'APPROVED',
@@ -336,7 +383,9 @@ class ServiceRequestService {
       fromStatus: oldStatus,
       toStatus: request.status,
       performedBy: user.userId,
-      reason
+      reason: request.assignedAgency?.agencyName
+        ? `${reason || 'Approved by RWA'} — Routed to ${request.assignedAgency.agencyName}`
+        : reason
     });
 
     await request.save();
@@ -356,7 +405,12 @@ class ServiceRequestService {
       eventType: 'service-request.approved',
       aggregateType: 'ServiceRequest',
       aggregateId: request.publicId,
-      payload: { publicId: request.publicId, status: request.status }
+      payload: {
+        publicId: request.publicId,
+        status: request.status,
+        assignedAgency: request.assignedAgency
+      },
+      destination: 'AGENCY'
     });
 
     return request;

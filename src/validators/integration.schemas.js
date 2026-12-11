@@ -80,7 +80,14 @@ const securityAccessRequestSchema = z.object({
   vehicleNumber: z.string().optional(),
   purpose: z.string().optional(),
   category: z.string().optional().default('VISITOR'),
+  organization: z.string().optional(),
   propertyId: z.string().optional(),
+  householdId: z.string().optional(),
+  apartmentName: z.string().optional(),
+  blockName: z.string().optional(),
+  floorName: z.string().optional(),
+  residentName: z.string().optional(),
+  photoUrl: z.string().optional(),
   flatNumber: z.string().min(1, 'Target flatNumber is required'),
   gateId: z.string().optional().default('Main Gate')
 });
