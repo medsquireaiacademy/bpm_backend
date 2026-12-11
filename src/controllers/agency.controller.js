@@ -39,7 +39,7 @@ class AgencyController {
   }
 
   static async listTechnicians(req, res) {
-    const webApiBase = (process.env.WEB_API_BASE || 'http://bpm.runasp.net').replace(/\/+$/, '');
+    const webApiBase = (process.env.WEB_API_BASE || 'http://localhost:5286').replace(/\/+$/, '');
     try {
       const upstream = await fetch(`${webApiBase}/api/Agency`, {
         signal: AbortSignal.timeout(4000)

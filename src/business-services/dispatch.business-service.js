@@ -1,4 +1,4 @@
-const { SERVICE_REQUEST_STATUS, ROLES } = require('../config/constants');
+const { SERVICE_REQUEST_STATUS, ROLES, normalizeRole } = require('../config/constants');
 const ApiError = require('../utils/ApiError');
 
 class DispatchBusinessService {
@@ -23,9 +23,10 @@ class DispatchBusinessService {
    * Asserts that the actor is authorized to dispatch work
    */
   static assertCanDispatch(user) {
-    const dispatchRoles = [ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR, ROLES.SYSTEM_CLIENT];
-    if (!dispatchRoles.includes(user.role)) {
-      throw ApiError.forbidden(`Role '${user.role}' is not authorized to dispatch work orders`);
+    const dispatchRoles = [ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR, ROLES.SYSTEM_CLIENT, ROLES.SUPER_ADMIN];
+    const role = normalizeRole(user?.role || user?.rawRole);
+    if (!dispatchRoles.includes(role)) {
+      throw ApiError.forbidden(`Role '${user?.rawRole || user?.role}' is not authorized to dispatch work orders`);
     }
   }
 

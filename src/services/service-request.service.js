@@ -1,8 +1,20 @@
+const mongoose = require('mongoose');
 const ServiceRequest = require('../models/ServiceRequest.model');
-const { SERVICE_REQUEST_STATUS, PRIORITY, SOURCES } = require('../config/constants');
+const WorkOrder = require('../models/WorkOrder.model');
+const WorkOrderAssignment = require('../models/WorkOrderAssignment.model');
+const {
+  SERVICE_REQUEST_STATUS,
+  WORK_ORDER_STATUS,
+  ASSIGNMENT_STATUS,
+  PRIORITY,
+  SOURCES,
+  normalizeRole,
+  ROLES
+} = require('../config/constants');
 const ApprovalPolicyBusinessService = require('../business-services/approval-policy.business-service');
 const WorkOrderLifecycleBusinessService = require('../business-services/work-order-lifecycle.business-service');
 const AgencyRoutingBusinessService = require('../business-services/agency-routing.business-service');
+const WorkOrderService = require('./work-order.service');
 const AuditService = require('./audit.service');
 const OutboxService = require('./outbox.service');
 const ApiError = require('../utils/ApiError');
@@ -281,11 +293,453 @@ class ServiceRequestService {
   }
 
   /**
-   * Find request by publicId or ObjectId
+   * Normalize status string (accepts both UI labels and backend enum values)
+   */
+  static normalizeStatusInput(status) {
+    const raw = String(status || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+    if (!raw || raw === 'PENDING' || raw === 'RECEIVED' || raw === 'RECEIVED_REQUEST' || raw === 'OPEN') {
+      return SERVICE_REQUEST_STATUS.PENDING;
+    }
+    if (raw === 'PENDING_APPROVAL') return SERVICE_REQUEST_STATUS.PENDING_APPROVAL;
+    if (raw === 'APPROVED') return SERVICE_REQUEST_STATUS.APPROVED;
+    if (raw === 'ASSIGNED' || raw === 'DISPATCHED') return SERVICE_REQUEST_STATUS.ASSIGNED;
+    if (raw === 'IN_PROGRESS' || raw === 'WORKING' || raw === 'WORK_PROGRESS_STATE') {
+      return SERVICE_REQUEST_STATUS.IN_PROGRESS;
+    }
+    if (raw === 'HOLD' || raw === 'ON_HOLD') return SERVICE_REQUEST_STATUS.ON_HOLD;
+    if (raw === 'RESOLVED' || raw === 'COMPLETED') return SERVICE_REQUEST_STATUS.RESOLVED;
+    if (raw === 'CLOSED') return SERVICE_REQUEST_STATUS.CLOSED;
+    if (raw === 'REJECTED') return SERVICE_REQUEST_STATUS.REJECTED;
+    if (raw === 'CANCELLED') return SERVICE_REQUEST_STATUS.CANCELLED;
+    return null;
+  }
+
+  /**
+   * Sync WorkOrder & WorkOrderAssignment docs for a ServiceRequest
+   */
+  static async syncAssignments(request, assignmentsInput = [], user = {}, targetDateStr = '') {
+    const cleaned = (Array.isArray(assignmentsInput) ? assignmentsInput : [])
+      .filter((a) => a && (a.technicianId || a.name || a.technicianName));
+    if (cleaned.length === 0) return;
+
+    let workOrder = null;
+    if (Array.isArray(request.workOrderIds) && request.workOrderIds.length > 0) {
+      const firstRef = request.workOrderIds[0];
+      const woId = firstRef?._id || firstRef;
+      workOrder = await WorkOrder.findById(woId);
+    }
+
+    if (!workOrder) {
+      const woPublicId = await WorkOrderService.generateWorkOrderPublicId();
+      workOrder = await WorkOrder.create({
+        publicId: woPublicId,
+        serviceRequestId: request._id,
+        caseOrderId: request.caseOrderId || `CASE-${Date.now().toString().slice(-6)}`,
+        title: request.title,
+        instructions: cleaned[0]?.instructions || request.description,
+        agencyId: request.assignedAgency?.agencyId || 'AGENCY-01',
+        propertyId: request.property?.propertyId || 'PROP-01',
+        status: WORK_ORDER_STATUS.ASSIGNED,
+        priority: request.priority,
+        targetDate: targetDateStr ? new Date(targetDateStr) : undefined,
+        createdBy: user.userId || 'SYSTEM'
+      });
+      request.workOrderIds = [...(request.workOrderIds || []).map((w) => w?._id || w), workOrder._id];
+    }
+
+    await WorkOrderAssignment.deleteMany({ workOrderId: workOrder._id });
+    const newAssignmentIds = [];
+    for (let i = 0; i < cleaned.length; i++) {
+      const slot = cleaned[i];
+      const { publicId: asgPublicId, serviceOrderId } = await WorkOrderService.generateAssignmentIds();
+      const targetVal = slot.targetDate || targetDateStr;
+      const assignment = await WorkOrderAssignment.create({
+        publicId: asgPublicId,
+        serviceOrderId: slot.soId || serviceOrderId,
+        workOrderId: workOrder._id,
+        serviceRequestId: request._id,
+        technicianId: String(slot.technicianId || `TECH-00${i + 1}`),
+        technicianName: slot.technicianName || slot.name || `Technician ${i + 1}`,
+        role: slot.role || `Technician ${i + 1}`,
+        skillSnapshot: slot.skill || slot.skillSnapshot || 'Field Technician',
+        instructions: slot.instructions || request.description,
+        status: ASSIGNMENT_STATUS.ASSIGNED,
+        targetDate: targetVal ? new Date(targetVal) : undefined
+      });
+      newAssignmentIds.push(assignment._id);
+    }
+
+    workOrder.assignmentIds = newAssignmentIds;
+    workOrder.updatedBy = user.userId || 'SYSTEM';
+    if (targetDateStr) workOrder.targetDate = new Date(targetDateStr);
+    await workOrder.save();
+  }
+
+  /**
+   * Create a service request directly from Agency or Admin Portal
+   */
+  static async createFromAgencyOrAdmin(payload, user = {}) {
+    const publicId = await this.generatePublicId();
+    const priority = this.normalizePriority(payload.priority);
+    const propertyId = String(payload.propertyId || 'PROP-01');
+    const apartmentName = payload.apartmentName || payload.apartment || '';
+    const isCommonArea =
+      apartmentName === 'Common Area' ||
+      String(payload.complaintScope || '').toLowerCase().includes('common');
+
+    const title = String(payload.title || payload.caseTitle || payload.serviceType || payload.category || 'Service Request').trim();
+    const category = String(payload.category || payload.services?.[0] || 'Maintenance').trim();
+    const serviceType = String(payload.serviceType || (Array.isArray(payload.services) && payload.services.length > 0 ? payload.services.join(', ') : category)).trim();
+
+    let assignedAgency = null;
+    if (user?.email || user?.phone) {
+      const matched = await AgencyRoutingBusinessService.findAgencyForUser({
+        email: user.email,
+        phone: user.phone
+      });
+      if (matched) {
+        assignedAgency = {
+          agencyId: String(matched.id || matched.agencyCode || ''),
+          agencyName: matched.name || '',
+          agencyEmail: matched.email || '',
+          agencyPhone: matched.phone || '',
+          matchedCategory: category,
+          routingReason: 'Created in Agency Portal',
+          routedAt: new Date()
+        };
+      }
+    }
+    if (!assignedAgency && apartmentName) {
+      assignedAgency = await AgencyRoutingBusinessService.resolveAgencyForRequest({
+        category,
+        propertyId,
+        apartmentName
+      });
+    }
+
+    const raisedByRaw = String(payload.raisedBy || 'Agency').trim();
+    const sourceApp = raisedByRaw.toUpperCase() === 'RWA'
+      ? SOURCES.RWA
+      : raisedByRaw.toUpperCase() === 'RESIDENCE'
+        ? SOURCES.RESIDENCE
+        : SOURCES.AGENCY;
+
+    const validAssignments = Array.isArray(payload.assignments)
+      ? payload.assignments.filter((a) => a && a.technicianId)
+      : [];
+    if (validAssignments.length === 0 && payload.technicianId && payload.technicianId !== 'Unassigned') {
+      validAssignments.push({
+        technicianId: String(payload.technicianId),
+        technicianName: payload.technicianName || 'Assigned Technician',
+        role: '1st Technician',
+        targetDate: payload.targetDate || ''
+      });
+    }
+
+    const initialStatus = validAssignments.length > 0
+      ? SERVICE_REQUEST_STATUS.ASSIGNED
+      : SERVICE_REQUEST_STATUS.PENDING;
+
+    const caseOrderId = payload.caseOrderId || `CASE-${new Date().getFullYear()}-${publicId.split('-').pop()}`;
+
+    const serviceRequest = await ServiceRequest.create({
+      publicId,
+      caseOrderId,
+      source: {
+        application: sourceApp,
+        sourceRequestId: `${sourceApp}-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+        sourceStatus: initialStatus,
+        sourceCreatedAt: new Date()
+      },
+      property: {
+        propertyId,
+        apartmentName: apartmentName || 'Managed Property',
+        tower: isCommonArea ? 'Common Area' : (payload.tower || ''),
+        floor: '',
+        flatNumber: isCommonArea ? '' : String(payload.flatNumber || payload.flatNo || ''),
+        placeName: isCommonArea ? String(payload.location || payload.placeName || '') : String(payload.placeName || payload.specificLocation || ''),
+        complaintScope: isCommonArea ? 'Common Area' : 'INDIVIDUAL_UNIT'
+      },
+      requester: {
+        userId: String(user.userId || 'AGENCY-PORTAL'),
+        name: payload.residentName || payload.resident || (raisedByRaw === 'RWA' ? 'RWA Management' : 'Resident'),
+        phone: payload.residentPhone || '',
+        role: raisedByRaw
+      },
+      classification: {
+        category,
+        serviceType,
+        services: Array.isArray(payload.services) && payload.services.length > 0 ? payload.services : [serviceType]
+      },
+      assignedAgency: assignedAgency || undefined,
+      title,
+      description: String(payload.description || '').trim(),
+      priority,
+      status: initialStatus,
+      targetDate: payload.targetDate || '',
+      approval: {
+        required: false,
+        status: 'APPROVED',
+        approvedBy: String(user.userId || 'AGENCY-PORTAL'),
+        approvedAt: new Date(),
+        reason: 'Created via Agency/Admin Portal'
+      },
+      images: Array.isArray(payload.images) ? payload.images : [],
+      materials: Array.isArray(payload.materials) ? payload.materials : [],
+      metadata: {
+        raisedBy: raisedByRaw,
+        location: payload.location || payload.placeName || '',
+        specificLocation: payload.specificLocation || '',
+        securityPassType: payload.securityPassType || '',
+        dailyWorkFrequency: payload.dailyWorkFrequency || '',
+        hasAudioVoiceNote: Boolean(payload.hasAudioVoiceNote),
+        audio: payload.audio || null,
+        reportedDate: new Date().toISOString().split('T')[0],
+        ...(payload.metadata || {})
+      },
+      history: [
+        {
+          action: 'CREATED',
+          toStatus: initialStatus,
+          performedBy: String(user.userId || 'AGENCY-PORTAL'),
+          reason: `Case order ${caseOrderId} created (${sourceApp})`,
+          timestamp: new Date()
+        }
+      ]
+    });
+
+    if (validAssignments.length > 0) {
+      await this.syncAssignments(serviceRequest, validAssignments, user, payload.targetDate || '');
+      await serviceRequest.save();
+    }
+
+    await AuditService.log({
+      aggregateType: 'ServiceRequest',
+      aggregateId: serviceRequest.publicId,
+      propertyId,
+      actorId: String(user.userId || 'AGENCY-PORTAL'),
+      action: 'CREATE_SERVICE_REQUEST',
+      toStatus: serviceRequest.status
+    });
+
+    await OutboxService.publish({
+      eventType: 'service-request.created',
+      aggregateType: 'ServiceRequest',
+      aggregateId: serviceRequest.publicId,
+      payload: {
+        publicId: serviceRequest.publicId,
+        caseOrderId,
+        status: serviceRequest.status,
+        category,
+        title
+      },
+      destination: 'AGENCY'
+    });
+
+    return this.getById(serviceRequest.publicId);
+  }
+
+  /**
+   * Update a service request and optional technician assignments
+   */
+  static async update(id, payload = {}, user = {}) {
+    const request = await this.getById(id);
+    const oldStatus = request.status;
+
+    if (payload.title || payload.caseTitle) {
+      request.title = String(payload.caseTitle || payload.title).trim();
+    }
+    if (payload.description !== undefined) {
+      request.description = String(payload.description).trim();
+    }
+    if (payload.priority) {
+      request.priority = this.normalizePriority(payload.priority);
+    }
+    if (payload.category || payload.serviceType || payload.services) {
+      request.classification = {
+        ...(request.classification || {}),
+        ...(payload.category ? { category: payload.category } : {}),
+        ...(payload.serviceType ? { serviceType: payload.serviceType } : {}),
+        ...(Array.isArray(payload.services) ? { services: payload.services } : {})
+      };
+    }
+    if (
+      payload.apartmentName !== undefined ||
+      payload.apartment !== undefined ||
+      payload.tower !== undefined ||
+      payload.flatNumber !== undefined ||
+      payload.flatNo !== undefined ||
+      payload.placeName !== undefined ||
+      payload.location !== undefined ||
+      payload.complaintScope !== undefined
+    ) {
+      request.property = {
+        ...(request.property || {}),
+        ...(payload.apartmentName !== undefined || payload.apartment !== undefined
+          ? { apartmentName: payload.apartmentName ?? payload.apartment }
+          : {}),
+        ...(payload.tower !== undefined ? { tower: payload.tower } : {}),
+        ...(payload.flatNumber !== undefined || payload.flatNo !== undefined
+          ? { flatNumber: payload.flatNumber ?? payload.flatNo }
+          : {}),
+        ...(payload.placeName !== undefined || payload.location !== undefined
+          ? { placeName: payload.placeName ?? payload.location }
+          : {}),
+        ...(payload.complaintScope !== undefined ? { complaintScope: payload.complaintScope } : {})
+      };
+    }
+    if (payload.residentName !== undefined || payload.resident !== undefined || payload.residentPhone !== undefined) {
+      request.requester = {
+        ...(request.requester || {}),
+        ...(payload.residentName !== undefined || payload.resident !== undefined
+          ? { name: payload.residentName ?? payload.resident }
+          : {}),
+        ...(payload.residentPhone !== undefined ? { phone: payload.residentPhone } : {})
+      };
+    }
+    if (payload.targetDate !== undefined) request.targetDate = payload.targetDate;
+    if (Array.isArray(payload.materials)) request.materials = payload.materials;
+    if (Array.isArray(payload.images)) request.images = payload.images;
+    if (payload.caseOrderId) request.caseOrderId = payload.caseOrderId;
+
+    request.metadata = {
+      ...(request.metadata || {}),
+      ...(payload.metadata || {}),
+      ...(payload.specificLocation !== undefined ? { specificLocation: payload.specificLocation } : {}),
+      ...(payload.raisedBy !== undefined ? { raisedBy: payload.raisedBy } : {}),
+      ...(payload.residentPhone !== undefined ? { residentPhone: payload.residentPhone } : {})
+    };
+
+    if (Array.isArray(payload.assignments)) {
+      await this.syncAssignments(request, payload.assignments, user, payload.targetDate || request.targetDate || '');
+    }
+
+    if (payload.status) {
+      const nextStatus = this.normalizeStatusInput(payload.status);
+      if (nextStatus) {
+        request.status = nextStatus;
+        if (nextStatus === SERVICE_REQUEST_STATUS.ON_HOLD && payload.holdReason !== undefined) {
+          request.holdReason = payload.holdReason;
+        } else if ([SERVICE_REQUEST_STATUS.RESOLVED, SERVICE_REQUEST_STATUS.CLOSED, SERVICE_REQUEST_STATUS.IN_PROGRESS].includes(nextStatus)) {
+          request.holdReason = '';
+        }
+      }
+    } else if (payload.holdReason !== undefined) {
+      request.holdReason = payload.holdReason;
+    }
+
+    request.history.push({
+      action: 'UPDATED',
+      fromStatus: oldStatus,
+      toStatus: request.status,
+      performedBy: String(user.userId || 'AGENCY-PORTAL'),
+      reason: payload.note || `Updated details${Array.isArray(payload.assignments) ? ` (${payload.assignments.length} technician slot(s))` : ''}`,
+      timestamp: new Date()
+    });
+
+    await request.save();
+
+    await AuditService.log({
+      aggregateType: 'ServiceRequest',
+      aggregateId: request.publicId,
+      propertyId: request.property?.propertyId || 'PROP-01',
+      actorId: String(user.userId || 'AGENCY-PORTAL'),
+      action: 'UPDATE_SERVICE_REQUEST',
+      fromStatus: oldStatus,
+      toStatus: request.status
+    });
+
+    return this.getById(request.publicId);
+  }
+
+  /**
+   * Flexible status transition for Agency & Admin portals
+   */
+  static async updateStatus(id, { status, reason, note } = {}, user = {}) {
+    const nextStatus = this.normalizeStatusInput(status);
+    if (!nextStatus) {
+      throw ApiError.badRequest(`Unsupported status: ${status}`);
+    }
+    if (nextStatus === SERVICE_REQUEST_STATUS.ON_HOLD) {
+      return this.hold(id, reason || note || 'Awaiting clearance / spare parts', user);
+    }
+    if (nextStatus === SERVICE_REQUEST_STATUS.RESOLVED) {
+      return this.resolve(id, user);
+    }
+    if (nextStatus === SERVICE_REQUEST_STATUS.CLOSED) {
+      return this.close(id, user);
+    }
+
+    const request = await this.getById(id);
+    const oldStatus = request.status;
+    request.status = nextStatus;
+    if (nextStatus !== SERVICE_REQUEST_STATUS.ON_HOLD) {
+      request.holdReason = '';
+    }
+    request.history.push({
+      action: 'STATUS_UPDATED',
+      fromStatus: oldStatus,
+      toStatus: nextStatus,
+      performedBy: String(user.userId || 'AGENCY-PORTAL'),
+      reason: note || reason || `Stage updated to ${nextStatus}`,
+      timestamp: new Date()
+    });
+    await request.save();
+
+    await AuditService.log({
+      aggregateType: 'ServiceRequest',
+      aggregateId: request.publicId,
+      propertyId: request.property?.propertyId || 'PROP-01',
+      actorId: String(user.userId || 'AGENCY-PORTAL'),
+      action: 'UPDATE_STATUS',
+      fromStatus: oldStatus,
+      toStatus: nextStatus,
+      reason: note || reason
+    });
+
+    return this.getById(request.publicId);
+  }
+
+  /**
+   * Delete a service request and its linked work orders/assignments
+   */
+  static async remove(id, user = {}) {
+    const request = await this.getById(id);
+    const woIds = (request.workOrderIds || []).map((w) => w?._id || w);
+    if (woIds.length > 0) {
+      await WorkOrderAssignment.deleteMany({
+        $or: [{ workOrderId: { $in: woIds } }, { serviceRequestId: request._id }]
+      });
+      await WorkOrder.deleteMany({ _id: { $in: woIds } });
+    } else {
+      await WorkOrderAssignment.deleteMany({ serviceRequestId: request._id });
+      await WorkOrder.deleteMany({ serviceRequestId: request._id });
+    }
+
+    await ServiceRequest.deleteOne({ _id: request._id });
+
+    await AuditService.log({
+      aggregateType: 'ServiceRequest',
+      aggregateId: request.publicId,
+      propertyId: request.property?.propertyId || 'PROP-01',
+      actorId: String(user.userId || 'AGENCY-PORTAL'),
+      action: 'DELETE_SERVICE_REQUEST',
+      fromStatus: request.status,
+      toStatus: 'DELETED'
+    });
+
+    return { deleted: true, publicId: request.publicId };
+  }
+
+  /**
+   * Find request by publicId, caseOrderId, or ObjectId
    */
   static async getById(id) {
-    const query = id.startsWith('SR-') ? { publicId: id } : { _id: id };
-    const request = await ServiceRequest.findOne(query).populate({
+    const orClauses = [{ publicId: id }, { caseOrderId: id }];
+    if (mongoose.Types.ObjectId.isValid(id)) {
+      orClauses.push({ _id: id });
+    }
+    const request = await ServiceRequest.findOne({ $or: orClauses }).populate({
       path: 'workOrderIds',
       populate: { path: 'assignmentIds' }
     });
@@ -336,7 +790,10 @@ class ServiceRequestService {
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
-        .populate('workOrderIds')
+        .populate({
+          path: 'workOrderIds',
+          populate: { path: 'assignmentIds' }
+        })
         .lean(),
       ServiceRequest.countDocuments(mongoFilter)
     ]);
@@ -480,6 +937,7 @@ class ServiceRequestService {
 
     const oldStatus = request.status;
     request.status = SERVICE_REQUEST_STATUS.ON_HOLD;
+    request.holdReason = reason || '';
     request.history.push({
       action: 'PUT_ON_HOLD',
       fromStatus: oldStatus,
@@ -519,6 +977,7 @@ class ServiceRequestService {
 
     const oldStatus = request.status;
     request.status = nextStatus;
+    request.holdReason = '';
     request.history.push({
       action: 'RESUMED',
       fromStatus: oldStatus,
@@ -553,6 +1012,7 @@ class ServiceRequestService {
 
     const oldStatus = request.status;
     request.status = SERVICE_REQUEST_STATUS.RESOLVED;
+    request.holdReason = '';
     request.history.push({
       action: 'RESOLVED',
       fromStatus: oldStatus,
@@ -595,6 +1055,7 @@ class ServiceRequestService {
     const isCommonArea = String(request.property?.complaintScope || '').toLowerCase().includes('common');
     const oldStatus = request.status;
     request.status = SERVICE_REQUEST_STATUS.CLOSED;
+    request.holdReason = '';
     request.history.push({
       action: 'CLOSED',
       fromStatus: oldStatus,

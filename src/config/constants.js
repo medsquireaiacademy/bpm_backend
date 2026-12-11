@@ -1,16 +1,56 @@
+const ROLES = {
+  RESIDENT: 'RESIDENT',
+  RWA_PRESIDENT: 'RWA_PRESIDENT',
+  RWA_VICE_PRESIDENT: 'RWA_VICE_PRESIDENT',
+  RWA_MANAGER: 'RWA_MANAGER',
+  AGENCY_ADMIN: 'AGENCY_ADMIN',
+  AGENCY_SUPERVISOR: 'AGENCY_SUPERVISOR',
+  TECHNICIAN: 'TECHNICIAN',
+  SECURITY_ADMIN: 'SECURITY_ADMIN',
+  SECURITY_GUARD: 'SECURITY_GUARD',
+  SYSTEM_CLIENT: 'SYSTEM_CLIENT',
+  SUPER_ADMIN: 'SUPER_ADMIN'
+};
+
+function normalizeRole(rawRole = '') {
+  const upper = String(rawRole || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!upper) return '';
+  if (upper === 'SYSTEM_CLIENT') return ROLES.SYSTEM_CLIENT;
+  if (upper === 'SUPER ADMIN' || upper === 'SUPER_ADMIN' || upper === 'SUPERADMIN') return ROLES.SUPER_ADMIN;
+  if (
+    upper === 'AGENCY_ADMIN' ||
+    upper === 'AGENCY ADMIN' ||
+    upper === 'AGENCY_OWNER' ||
+    upper === 'AGENCY OWNER' ||
+    upper === 'AGENCY_MANAGER' ||
+    upper === 'AGENCY MANAGER' ||
+    upper === 'OWNER' ||
+    upper === 'MANAGER' ||
+    upper === 'ADMIN' ||
+    upper === 'ADMINISTRATOR' ||
+    upper.includes('AGENCY ADMIN') ||
+    upper.includes('AGENCY OWNER') ||
+    upper.includes('AGENCY MANAGER')
+  ) {
+    return ROLES.AGENCY_ADMIN;
+  }
+  if (
+    upper === 'AGENCY_SUPERVISOR' ||
+    upper === 'AGENCY SUPERVISOR' ||
+    upper === 'SUPERVISOR' ||
+    upper.includes('AGENCY SUPERVISOR')
+  ) {
+    return ROLES.AGENCY_SUPERVISOR;
+  }
+  if (upper === 'RWA PRESIDENT' || upper === 'RWA_PRESIDENT') return ROLES.RWA_PRESIDENT;
+  if (upper === 'RWA VICE PRESIDENT' || upper === 'RWA_VICE_PRESIDENT') return ROLES.RWA_VICE_PRESIDENT;
+  if (upper === 'RWA MANAGER' || upper === 'RWA_MANAGER') return ROLES.RWA_MANAGER;
+  return upper.replace(/\s+/g, '_');
+}
+
 module.exports = {
-  ROLES: {
-    RESIDENT: 'RESIDENT',
-    RWA_PRESIDENT: 'RWA_PRESIDENT',
-    RWA_VICE_PRESIDENT: 'RWA_VICE_PRESIDENT',
-    RWA_MANAGER: 'RWA_MANAGER',
-    AGENCY_ADMIN: 'AGENCY_ADMIN',
-    AGENCY_SUPERVISOR: 'AGENCY_SUPERVISOR',
-    TECHNICIAN: 'TECHNICIAN',
-    SECURITY_ADMIN: 'SECURITY_ADMIN',
-    SECURITY_GUARD: 'SECURITY_GUARD',
-    SYSTEM_CLIENT: 'SYSTEM_CLIENT'
-  },
+  ROLES,
+  normalizeRole,
 
   SERVICE_REQUEST_STATUS: {
     PENDING: 'PENDING',

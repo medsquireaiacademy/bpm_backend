@@ -1,4 +1,4 @@
-const { SERVICE_REQUEST_STATUS, ROLES } = require('../config/constants');
+const { SERVICE_REQUEST_STATUS, ROLES, normalizeRole } = require('../config/constants');
 const ApiError = require('../utils/ApiError');
 
 class ApprovalPolicyBusinessService {
@@ -24,10 +24,13 @@ class ApprovalPolicyBusinessService {
   static assertCanApproveServiceRequest(user) {
     const approverRoles = [
       ROLES.RWA_PRESIDENT,
-      ROLES.RWA_VICE_PRESIDENT
+      ROLES.RWA_VICE_PRESIDENT,
+      ROLES.SUPER_ADMIN,
+      ROLES.SYSTEM_CLIENT
     ];
-    if (!approverRoles.includes(user.role)) {
-      throw ApiError.forbidden(`Role '${user.role}' is not authorized to approve or reject service requests. Only President and Vice President can approve.`);
+    const role = normalizeRole(user?.role || user?.rawRole);
+    if (!approverRoles.includes(role)) {
+      throw ApiError.forbidden(`Role '${user?.rawRole || user?.role}' is not authorized to approve or reject service requests. Only President and Vice President can approve.`);
     }
   }
 

@@ -1,6 +1,17 @@
 const jwt = require('jsonwebtoken');
 const { JWT_SECRET } = require('../config/env');
+const { normalizeRole } = require('../config/constants');
 const ApiError = require('../utils/ApiError');
+
+function attachNormalizedUser(decoded = {}) {
+  const rawRole = decoded.role || decoded['http://schemas.microsoft.com/ws/2008/06/identity/claims/role'] || '';
+  return {
+    ...decoded,
+    userId: String(decoded.userId || decoded.id || decoded.sub || 'USER'),
+    rawRole,
+    role: normalizeRole(rawRole)
+  };
+}
 
 const authenticate = (req, res, next) => {
   const clientId = req.headers['x-client-id'];
@@ -12,7 +23,7 @@ const authenticate = (req, res, next) => {
     const token = authHeader.split(' ')[1];
     try {
       const decoded = jwt.verify(token, JWT_SECRET);
-      req.user = decoded;
+      req.user = attachNormalizedUser(decoded);
       return next();
     } catch (err) {
       // Allow authenticated RWA/Web API sessions using machine client headers
@@ -29,7 +40,7 @@ const authenticate = (req, res, next) => {
         } catch {
           // ignore non-base64 tokens
         }
-        req.user = { userId, email, role: headerRole || 'RWA_PRESIDENT', clientId };
+        req.user = attachNormalizedUser({ userId, email, role: headerRole || 'RWA_PRESIDENT', clientId });
         return next();
       }
       if (err.name === 'TokenExpiredError') {
@@ -40,7 +51,7 @@ const authenticate = (req, res, next) => {
   }
 
   if (clientId === 'rwa-api-client' && (clientSecret === 'rwa_secret_2026' || clientSecret === process.env.RWA_CLIENT_SECRET)) {
-    req.user = { userId: 'RWA-PORTAL', email: 'rwa@beeproperty.com', role: headerRole || 'RWA_PRESIDENT', clientId };
+    req.user = attachNormalizedUser({ userId: 'RWA-PORTAL', email: 'rwa@beeproperty.com', role: headerRole || 'RWA_PRESIDENT', clientId });
     return next();
   }
 

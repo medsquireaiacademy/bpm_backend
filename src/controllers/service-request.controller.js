@@ -1,6 +1,6 @@
 const ServiceRequestService = require('../services/service-request.service');
 const AgencyRoutingBusinessService = require('../business-services/agency-routing.business-service');
-const { ROLES, SERVICE_REQUEST_STATUS } = require('../config/constants');
+const { ROLES, SERVICE_REQUEST_STATUS, normalizeRole } = require('../config/constants');
 const ApiError = require('../utils/ApiError');
 const { sendSuccess } = require('../utils/response');
 
@@ -40,9 +40,10 @@ function sanitizeCommonAreaForResident(item) {
 class ServiceRequestController {
   static async list(req, res) {
     const filters = { ...req.query };
-    if (req.user?.role === ROLES.RESIDENT) {
+    const role = normalizeRole(req.user?.role || req.user?.rawRole);
+    if (role === ROLES.RESIDENT) {
       filters.householdId = req.user.householdId || '__NONE__';
-    } else if ([ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR].includes(req.user?.role)) {
+    } else if ([ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR].includes(role)) {
       filters.excludePendingApproval = true;
       if (!filters.agencyId) {
         const matchedAgency = await AgencyRoutingBusinessService.findAgencyForUser({
@@ -57,15 +58,36 @@ class ServiceRequestController {
     }
     const result = await ServiceRequestService.list(filters, req.query);
     const items =
-      req.user?.role === ROLES.RESIDENT
+      role === ROLES.RESIDENT
         ? result.items.map(sanitizeCommonAreaForResident)
         : result.items;
     return sendSuccess(res, items, 200, { pagination: result.pagination });
   }
 
+  static async create(req, res) {
+    const item = await ServiceRequestService.createFromAgencyOrAdmin(req.body, req.user);
+    return sendSuccess(res, item, 201);
+  }
+
+  static async update(req, res) {
+    const item = await ServiceRequestService.update(req.params.id, req.body, req.user);
+    return sendSuccess(res, item, 200);
+  }
+
+  static async updateStatus(req, res) {
+    const item = await ServiceRequestService.updateStatus(req.params.id, req.body, req.user);
+    return sendSuccess(res, item, 200);
+  }
+
+  static async remove(req, res) {
+    const result = await ServiceRequestService.remove(req.params.id, req.user);
+    return sendSuccess(res, result, 200);
+  }
+
   static async getById(req, res) {
     const item = await ServiceRequestService.getById(req.params.id);
-    if (req.user?.role === ROLES.RESIDENT) {
+    const role = normalizeRole(req.user?.role || req.user?.rawRole);
+    if (role === ROLES.RESIDENT) {
       const sameHousehold = req.user.householdId && item.property?.householdId === req.user.householdId;
       const sameUser = item.requester?.userId === req.user.userId;
       if (!sameHousehold && !sameUser) {
@@ -74,7 +96,7 @@ class ServiceRequestController {
       return sendSuccess(res, sanitizeCommonAreaForResident(item), 200);
     }
     if (
-      [ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR].includes(req.user?.role) &&
+      [ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR].includes(role) &&
       [SERVICE_REQUEST_STATUS.PENDING_APPROVAL, SERVICE_REQUEST_STATUS.REJECTED].includes(item.status)
     ) {
       throw ApiError.forbidden('Common area service request has not been approved by RWA.');

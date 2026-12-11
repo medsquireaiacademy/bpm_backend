@@ -6,12 +6,46 @@ const authorize = require('../../middleware/authorize.middleware');
 const validate = require('../../middleware/validate.middleware');
 const asyncHandler = require('../../utils/async-handler');
 const { ROLES } = require('../../config/constants');
-const { holdResumeSchema } = require('../../validators/service-request.schemas');
+const {
+  holdResumeSchema,
+  statusUpdateSchema,
+  createServiceRequestSchema,
+  updateServiceRequestSchema
+} = require('../../validators/service-request.schemas');
 
 router.use(authenticate);
 
 router.get('/', asyncHandler(ServiceRequestController.list));
+router.post(
+  '/',
+  authorize(ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR, ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT, ROLES.RWA_MANAGER),
+  validate(createServiceRequestSchema),
+  asyncHandler(ServiceRequestController.create)
+);
 router.get('/:id', asyncHandler(ServiceRequestController.getById));
+router.patch(
+  '/:id',
+  authorize(ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR, ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT, ROLES.RWA_MANAGER),
+  validate(updateServiceRequestSchema),
+  asyncHandler(ServiceRequestController.update)
+);
+router.put(
+  '/:id',
+  authorize(ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR, ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT, ROLES.RWA_MANAGER),
+  validate(updateServiceRequestSchema),
+  asyncHandler(ServiceRequestController.update)
+);
+router.patch(
+  '/:id/status',
+  authorize(ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR, ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT, ROLES.RWA_MANAGER),
+  validate(statusUpdateSchema),
+  asyncHandler(ServiceRequestController.updateStatus)
+);
+router.delete(
+  '/:id',
+  authorize(ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR, ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT),
+  asyncHandler(ServiceRequestController.remove)
+);
 
 // RWA President & Vice President Approvals
 router.post(

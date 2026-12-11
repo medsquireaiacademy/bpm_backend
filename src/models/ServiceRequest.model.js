@@ -4,6 +4,7 @@ const { SERVICE_REQUEST_STATUS, PRIORITY, SOURCES } = require('../config/constan
 const serviceRequestSchema = new Schema(
   {
     publicId: { type: String, required: true, unique: true, index: true },
+    caseOrderId: { type: String, trim: true, index: true },
     source: {
       application: { type: String, required: true, enum: Object.values(SOURCES), index: true },
       sourceRequestId: { type: String, required: true, index: true },
@@ -30,7 +31,8 @@ const serviceRequestSchema = new Schema(
     classification: {
       category: { type: String, required: true, index: true },
       issueType: { type: String },
-      serviceType: { type: String }
+      serviceType: { type: String },
+      services: [{ type: String }]
     },
     title: { type: String, required: true, trim: true },
     description: { type: String, required: true, trim: true },
@@ -41,6 +43,18 @@ const serviceRequestSchema = new Schema(
       default: SERVICE_REQUEST_STATUS.PENDING,
       index: true
     },
+    targetDate: { type: String, trim: true },
+    holdReason: { type: String, trim: true },
+    images: [{ type: String }],
+    materials: [
+      {
+        id: { type: String },
+        name: { type: String },
+        qty: { type: String },
+        status: { type: String }
+      }
+    ],
+    metadata: { type: Schema.Types.Mixed, default: {} },
     approval: {
       required: { type: Boolean, default: false },
       status: {

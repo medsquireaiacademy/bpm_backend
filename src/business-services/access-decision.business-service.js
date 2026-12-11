@@ -1,4 +1,4 @@
-const { ROLES } = require('../config/constants');
+const { ROLES, normalizeRole } = require('../config/constants');
 const ApiError = require('../utils/ApiError');
 
 class AccessDecisionBusinessService {
@@ -6,7 +6,7 @@ class AccessDecisionBusinessService {
    * Asserts that a security guard cannot self-approve visitor access requests
    */
   static assertGuardCannotSelfApprove(user) {
-    if (user.role === ROLES.SECURITY_GUARD) {
+    if (normalizeRole(user?.role) === ROLES.SECURITY_GUARD) {
       throw ApiError.forbidden('Security guards cannot approve visitor access requests. Resident or admin approval required.');
     }
   }
@@ -15,11 +15,12 @@ class AccessDecisionBusinessService {
    * Validates resident permission to decide on an access request
    */
   static assertResidentDecisionAuthorization(accessRequest, user) {
-    if (user.role === ROLES.SYSTEM_CLIENT || user.role === ROLES.SECURITY_ADMIN || user.role === ROLES.AGENCY_ADMIN) {
+    const role = normalizeRole(user?.role || user?.rawRole);
+    if ([ROLES.SYSTEM_CLIENT, ROLES.SUPER_ADMIN, ROLES.SECURITY_ADMIN, ROLES.AGENCY_ADMIN].includes(role)) {
       return;
     }
 
-    if (user.role === ROLES.RESIDENT) {
+    if (role === ROLES.RESIDENT) {
       if (
         accessRequest.propertyId &&
         user.propertyId &&
