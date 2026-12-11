@@ -77,6 +77,14 @@ class ServiceRequestService {
     });
 
     const isCommonArea = approvalPolicy.required || String(payload.complaintScope || '').toLowerCase().includes('common');
+    const resTower = String(payload.location?.tower || payload.location?.towerName || '').trim();
+    const resCommonType = isCommonArea
+      ? (String(payload.commonAreaType || payload.location?.commonAreaType || '').toUpperCase() === 'OUTSIDE'
+          ? 'OUTSIDE'
+          : String(payload.commonAreaType || payload.location?.commonAreaType || '').toUpperCase() === 'APARTMENT'
+            ? 'APARTMENT'
+            : (resTower ? 'APARTMENT' : 'OUTSIDE'))
+      : '';
     const initialStatus = approvalPolicy.required
       ? SERVICE_REQUEST_STATUS.PENDING_APPROVAL
       : SERVICE_REQUEST_STATUS.PENDING;
@@ -84,7 +92,7 @@ class ServiceRequestService {
     const assignedAgency = await AgencyRoutingBusinessService.resolveAgencyForRequest({
       category: payload.category,
       propertyId,
-      apartmentName: payload.location?.apartmentName || ''
+      apartmentName: resCommonType === 'OUTSIDE' ? '' : (payload.location?.apartmentName || '')
     });
 
     const serviceRequest = await ServiceRequest.create({
@@ -98,12 +106,16 @@ class ServiceRequestService {
       property: {
         propertyId,
         householdId: payload.householdId,
-        apartmentName: payload.location?.apartmentName || '',
-        tower: payload.location?.tower || payload.location?.towerName || '',
+        apartmentName: resCommonType === 'OUTSIDE' ? 'Outside Area' : (payload.location?.apartmentName || ''),
+        tower: resCommonType === 'OUTSIDE' ? '' : resTower,
         floor: String(payload.location?.floor || ''),
-        flatNumber: String(payload.location?.flatNumber || ''),
+        flatNumber: isCommonArea ? '' : String(payload.location?.flatNumber || ''),
         placeName: payload.location?.placeName || '',
         complaintScope: isCommonArea ? 'Common Area' : (payload.complaintScope || 'INDIVIDUAL_UNIT')
+      },
+      metadata: {
+        ...(resCommonType ? { commonAreaType: resCommonType } : {}),
+        location: payload.location?.placeName || ''
       },
       requester: {
         userId: payload.requesterId,
@@ -385,7 +397,18 @@ class ServiceRequestService {
     const apartmentName = payload.apartmentName || payload.apartment || '';
     const isCommonArea =
       apartmentName === 'Common Area' ||
+      apartmentName === 'Outside Area' ||
       String(payload.complaintScope || '').toLowerCase().includes('common');
+
+    const rawCommonType = String(payload.commonAreaType || payload.metadata?.commonAreaType || '').trim().toUpperCase();
+    const resolvedCommonAreaType = isCommonArea
+      ? (rawCommonType === 'APARTMENT'
+          ? 'APARTMENT'
+          : rawCommonType === 'OUTSIDE' || apartmentName === 'Common Area' || apartmentName === 'Outside Area'
+            ? 'OUTSIDE'
+            : (apartmentName && payload.tower ? 'APARTMENT' : 'OUTSIDE'))
+      : '';
+    const isOutsideCommonArea = resolvedCommonAreaType === 'OUTSIDE';
 
     const title = String(payload.title || payload.caseTitle || payload.serviceType || payload.category || 'Service Request').trim();
     const category = String(payload.category || payload.services?.[0] || 'Maintenance').trim();
@@ -453,8 +476,8 @@ class ServiceRequestService {
       },
       property: {
         propertyId,
-        apartmentName: apartmentName || 'Managed Property',
-        tower: isCommonArea ? 'Common Area' : (payload.tower || ''),
+        apartmentName: isOutsideCommonArea ? 'Outside Area' : (apartmentName || 'Managed Property'),
+        tower: isOutsideCommonArea ? '' : String(payload.tower || '').trim(),
         floor: '',
         flatNumber: isCommonArea ? '' : String(payload.flatNumber || payload.flatNo || ''),
         placeName: isCommonArea ? String(payload.location || payload.placeName || '') : String(payload.placeName || payload.specificLocation || ''),
@@ -488,6 +511,7 @@ class ServiceRequestService {
       materials: Array.isArray(payload.materials) ? payload.materials : [],
       metadata: {
         raisedBy: raisedByRaw,
+        commonAreaType: resolvedCommonAreaType,
         location: payload.location || payload.placeName || '',
         specificLocation: payload.specificLocation || '',
         securityPassType: payload.securityPassType || '',
