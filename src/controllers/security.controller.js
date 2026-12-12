@@ -28,6 +28,11 @@ class SecurityController {
     const result = await SecurityAccessService.checkOut(req.params.id, req.body, req.user);
     return sendSuccess(res, result, 200);
   }
+
+  static async ringResident(req, res) {
+    const result = await SecurityAccessService.ringResident(req.params.id, req.user);
+    return sendSuccess(res, result, 200);
+  }
 }
 
 module.exports = SecurityController;

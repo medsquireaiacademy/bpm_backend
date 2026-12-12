@@ -29,6 +29,7 @@ class SecurityAccessService {
       floorName: payload.floorName || '',
       flatNumber: payload.flatNumber,
       residentName: payload.residentName || '',
+      residentPhone: payload.residentPhone || '',
       requestedBy: {
         userId: guardUser.userId,
         name: guardUser.name || 'Guard',
@@ -274,6 +275,54 @@ class SecurityAccessService {
     });
 
     return { event };
+  }
+
+  /**
+   * Guard rings/nudges the target resident on the Residence App for pending arrival
+   */
+  static async ringResident(requestId, guardUser) {
+    const query = requestId.startsWith('GPR-') ? { publicId: requestId } : { _id: requestId };
+    const accessRequest = await GatePassRequest.findOne(query);
+    if (!accessRequest) {
+      throw ApiError.notFound('Arrival access request not found');
+    }
+
+    accessRequest.ringCount = (accessRequest.ringCount || 0) + 1;
+    accessRequest.lastRingAt = new Date();
+    await accessRequest.save();
+
+    await AuditService.log({
+      aggregateType: 'GatePassRequest',
+      aggregateId: accessRequest.publicId,
+      propertyId: accessRequest.propertyId,
+      actorId: guardUser.userId,
+      action: 'GUARD_RING_RESIDENT',
+      toStatus: accessRequest.status
+    });
+
+    await OutboxService.publish({
+      eventType: 'gate-access.resident-ring',
+      aggregateType: 'GatePassRequest',
+      aggregateId: accessRequest.publicId,
+      payload: {
+        publicId: accessRequest.publicId,
+        visitorName: accessRequest.visitor?.name,
+        flatNumber: accessRequest.flatNumber,
+        residentName: accessRequest.residentName,
+        ringCount: accessRequest.ringCount,
+        lastRingAt: accessRequest.lastRingAt
+      },
+      destination: 'RESIDENCE'
+    });
+
+    return {
+      publicId: accessRequest.publicId,
+      ringCount: accessRequest.ringCount,
+      lastRingAt: accessRequest.lastRingAt,
+      residentName: accessRequest.residentName || '',
+      residentPhone: accessRequest.residentPhone || '',
+      flatNumber: accessRequest.flatNumber || ''
+    };
   }
 }
 

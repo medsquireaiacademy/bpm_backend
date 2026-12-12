@@ -91,6 +91,7 @@ const securityAccessRequestSchema = z.object({
   blockName: z.string().optional(),
   floorName: z.string().optional(),
   residentName: z.string().optional(),
+  residentPhone: z.string().optional(),
   photoUrl: z.string().optional(),
   flatNumber: z.string().min(1, 'Target flatNumber is required'),
   gateId: z.string().optional().default('Main Gate')

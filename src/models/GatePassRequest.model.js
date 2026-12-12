@@ -21,6 +21,9 @@ const gatePassRequestSchema = new Schema(
     floorName: { type: String },
     flatNumber: { type: String },
     residentName: { type: String },
+    residentPhone: { type: String },
+    ringCount: { type: Number, default: 0 },
+    lastRingAt: { type: Date },
     requestedBy: {
       userId: { type: String, required: true },
       name: { type: String },

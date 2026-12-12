@@ -42,6 +42,12 @@ router.post(
   asyncHandler(SecurityController.registerArrival)
 );
 
+router.post(
+  '/access-requests/:id/ring',
+  authorize(ROLES.SECURITY_GUARD, ROLES.SECURITY_ADMIN),
+  asyncHandler(SecurityController.ringResident)
+);
+
 router.get(
   '/access-requests/:id',
   asyncHandler(async (req, res) => {
