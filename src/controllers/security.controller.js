@@ -1,4 +1,5 @@
 const SecurityAccessService = require('../services/security-access.service');
+const TenancyPrivacyBusinessService = require('../business-services/tenancy-privacy.business-service');
 const { sendSuccess } = require('../utils/response');
 
 class SecurityController {
@@ -8,6 +9,7 @@ class SecurityController {
   }
 
   static async recordResidentDecision(req, res) {
+    await TenancyPrivacyBusinessService.assertNotPrivacyRestricted(req);
     const result = await SecurityAccessService.recordResidentDecision(req.params.id, req.body, req.user);
     return sendSuccess(res, result, 200);
   }

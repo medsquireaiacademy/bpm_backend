@@ -1,5 +1,6 @@
 const ServiceRequestService = require('../services/service-request.service');
 const AgencyRoutingBusinessService = require('../business-services/agency-routing.business-service');
+const TenancyPrivacyBusinessService = require('../business-services/tenancy-privacy.business-service');
 const { ROLES, SERVICE_REQUEST_STATUS, normalizeRole } = require('../config/constants');
 const ApiError = require('../utils/ApiError');
 const { sendSuccess } = require('../utils/response');
@@ -42,6 +43,10 @@ class ServiceRequestController {
     const filters = { ...req.query };
     const role = normalizeRole(req.user?.role || req.user?.rawRole);
     if (role === ROLES.RESIDENT) {
+      const privacy = await TenancyPrivacyBusinessService.resolveResidentPrivacy(req);
+      if (privacy.restricted) {
+        return sendSuccess(res, [], 200, { pagination: { page: 1, limit: 20, total: 0, totalPages: 0 } });
+      }
       filters.householdId = req.user.householdId || '__NONE__';
     } else if ([ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR].includes(role)) {
       filters.excludePendingApproval = true;
@@ -88,6 +93,7 @@ class ServiceRequestController {
     const item = await ServiceRequestService.getById(req.params.id);
     const role = normalizeRole(req.user?.role || req.user?.rawRole);
     if (role === ROLES.RESIDENT) {
+      await TenancyPrivacyBusinessService.assertNotPrivacyRestricted(req);
       const sameHousehold = req.user.householdId && item.property?.householdId === req.user.householdId;
       const sameUser = item.requester?.userId === req.user.userId;
       if (!sameHousehold && !sameUser) {
@@ -130,6 +136,7 @@ class ServiceRequestController {
   }
 
   static async close(req, res) {
+    await TenancyPrivacyBusinessService.assertNotPrivacyRestricted(req);
     const item = await ServiceRequestService.close(req.params.id, req.user);
     return sendSuccess(res, item, 200);
   }

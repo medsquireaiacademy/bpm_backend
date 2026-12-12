@@ -1,11 +1,13 @@
 const ServiceRequestService = require('../services/service-request.service');
 const GatePassService = require('../services/gate-pass.service');
 const SecurityAccessService = require('../services/security-access.service');
+const TenancyPrivacyBusinessService = require('../business-services/tenancy-privacy.business-service');
 const { SOURCES } = require('../config/constants');
 const { sendSuccess } = require('../utils/response');
 
 class IntegrationController {
   static async createResidenceServiceRequest(req, res) {
+    await TenancyPrivacyBusinessService.assertNotPrivacyRestricted(req);
     const sr = await ServiceRequestService.createFromResidence(req.body, req.user || {});
     return sendSuccess(
       res,
@@ -47,6 +49,7 @@ class IntegrationController {
   }
 
   static async createResidenceGatePass(req, res) {
+    await TenancyPrivacyBusinessService.assertNotPrivacyRestricted(req);
     const result = await GatePassService.createRequest(
       { ...req.body, sourceApplication: SOURCES.RESIDENCE },
       req.user || { userId: 'residence-client', role: 'RESIDENT' }
