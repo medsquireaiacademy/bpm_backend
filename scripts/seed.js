@@ -15,7 +15,6 @@ const clearAllNonLiveData = async () => {
   console.log('[Seed] Clearing all MongoDB collections so only live DB records exist...');
 
   await Promise.all([
-    mongoose.connection.collection('users').deleteMany({}),
     ServiceRequest.deleteMany({}),
     WorkOrder.deleteMany({}),
     WorkOrderAssignment.deleteMany({}),
