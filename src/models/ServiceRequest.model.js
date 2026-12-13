@@ -35,7 +35,7 @@ const serviceRequestSchema = new Schema(
       services: [{ type: String }]
     },
     title: { type: String, required: true, trim: true },
-    description: { type: String, required: true, trim: true },
+    description: { type: String, default: '', trim: true },
     priority: { type: String, enum: Object.values(PRIORITY), default: PRIORITY.NORMAL, index: true },
     status: {
       type: String,

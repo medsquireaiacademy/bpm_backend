@@ -48,7 +48,7 @@ const rwaComplaintSchema = z.object({
   category: z.string().min(1, 'category is required'),
   issueType: z.string().optional(),
   title: z.string().min(1, 'title is required'),
-  description: z.string().min(1, 'description is required'),
+  description: z.string().optional().nullable().default(''),
   priority: z.string().optional(),
   complaintScope: z.string().optional(),
   commonAreaType: z.string().optional().nullable(),
