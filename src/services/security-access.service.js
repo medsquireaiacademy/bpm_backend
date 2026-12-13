@@ -8,6 +8,7 @@ const AccessDecisionBusinessService = require('../business-services/access-decis
 const GatePassService = require('./gate-pass.service');
 const AuditService = require('./audit.service');
 const OutboxService = require('./outbox.service');
+const PushService = require('./push.service');
 const ApiError = require('../utils/ApiError');
 const { sha256 } = require('../utils/crypto');
 
@@ -76,6 +77,8 @@ class SecurityAccessService {
       destination: 'RESIDENCE'
     });
 
+    PushService.notifyResidentArrival(accessRequest, { isRing: false }).catch(() => {});
+
     return accessRequest;
   }
 
@@ -102,6 +105,8 @@ class SecurityAccessService {
         destination: 'SECURITY'
       });
 
+      PushService.notifySecurityDecision(request, 'APPROVE', issuedPass).catch(() => {});
+
       return { decision: 'APPROVED', request, issuedPass };
     } else {
       const request = await GatePassService.rejectRequest(requestId, reason || 'Entry denied by resident', residentUser);
@@ -113,6 +118,8 @@ class SecurityAccessService {
         payload: { publicId: request.publicId, decision: 'REJECTED', reason },
         destination: 'SECURITY'
       });
+
+      PushService.notifySecurityDecision(request, 'REJECT').catch(() => {});
 
       return { decision: 'REJECTED', request };
     }
@@ -339,6 +346,8 @@ class SecurityAccessService {
       },
       destination: 'RESIDENCE'
     });
+
+    PushService.notifyResidentArrival(accessRequest, { isRing: true }).catch(() => {});
 
     return {
       publicId: accessRequest.publicId,
