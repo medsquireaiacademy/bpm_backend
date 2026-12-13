@@ -12,6 +12,47 @@ const { getPaginationParams, buildPaginationMeta } = require('../utils/paginatio
 
 class TechnicianService {
   /**
+   * Build all candidate technician IDs & name matchers from an authenticated SQL/JWT user
+   */
+  static buildTechnicianIdentity(userOrId) {
+    const userObj = typeof userOrId === 'string' ? { userId: userOrId } : (userOrId || {});
+    const ids = new Set();
+    const addId = (val) => {
+      const s = String(val || '').trim();
+      if (s) ids.add(s);
+    };
+
+    addId(userObj.userId);
+    addId(userObj.id);
+    if (String(userObj.userId || '').startsWith('staff-')) {
+      addId(String(userObj.userId).slice('staff-'.length));
+    }
+    const emailMatch = String(userObj.email || '').match(/^staff\.([^@]+)@/i);
+    if (emailMatch && emailMatch[1]) {
+      addId(emailMatch[1]);
+      addId(`staff-${emailMatch[1]}`);
+    }
+
+    const cleanName = String(userObj.name || '').trim();
+    return {
+      candidateIds: Array.from(ids),
+      cleanName,
+    };
+  }
+
+  static isOwnedByTechnician(assignment, user) {
+    if (!assignment || !user) return false;
+    const { candidateIds, cleanName } = this.buildTechnicianIdentity(user);
+    if (candidateIds.includes(String(assignment.technicianId || '').trim())) {
+      return true;
+    }
+    if (cleanName && String(assignment.technicianName || '').trim().toLowerCase() === cleanName.toLowerCase()) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * Find an assignment by publicId, serviceOrderId, or ObjectId and verify ownership
    */
   static async getAssignment(jobId, user) {
@@ -33,7 +74,7 @@ class TechnicianService {
     }
 
     // Authorization: Must be assigned technician, agency admin, or supervisor
-    if (user.role === 'TECHNICIAN' && assignment.technicianId !== user.userId) {
+    if (user.role === 'TECHNICIAN' && !this.isOwnedByTechnician(assignment, user)) {
       throw ApiError.forbidden('You are not authorized to view or update this assignment');
     }
 
@@ -43,9 +84,21 @@ class TechnicianService {
   /**
    * List jobs for a technician
    */
-  static async listJobs(technicianId, filters = {}, query = {}) {
+  static async listJobs(userOrId, filters = {}, query = {}) {
     const { page, limit, skip } = getPaginationParams(query);
-    const mongoFilter = { technicianId };
+    const { candidateIds, cleanName } = this.buildTechnicianIdentity(userOrId);
+    const orClauses = [];
+    if (candidateIds.length > 0) {
+      orClauses.push({ technicianId: { $in: candidateIds } });
+    }
+    if (cleanName) {
+      const escaped = cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      orClauses.push({ technicianName: new RegExp(`^${escaped}$`, 'i') });
+    }
+
+    const mongoFilter = orClauses.length > 1
+      ? { $or: orClauses }
+      : (orClauses[0] || { technicianId: '__none__' });
 
     if (filters.status) mongoFilter.status = filters.status;
 
@@ -303,7 +356,13 @@ class TechnicianService {
       await workOrder.save();
 
       // If workOrder resolved, update parent ServiceRequest
-      if (aggregateStatus === WORK_ORDER_STATUS.RESOLVED) {
+      if (aggregateStatus === WORK_ORDER_STATUS.CLOSED) {
+        const sr = await ServiceRequest.findById(workOrder.serviceRequestId);
+        if (sr && sr.status !== SERVICE_REQUEST_STATUS.CLOSED) {
+          sr.status = SERVICE_REQUEST_STATUS.CLOSED;
+          await sr.save();
+        }
+      } else if (aggregateStatus === WORK_ORDER_STATUS.RESOLVED) {
         const sr = await ServiceRequest.findById(workOrder.serviceRequestId);
         if (sr && sr.status !== SERVICE_REQUEST_STATUS.RESOLVED) {
           sr.status = SERVICE_REQUEST_STATUS.RESOLVED;
@@ -314,15 +373,124 @@ class TechnicianService {
             reason: 'All technician assignments have completed successfully.'
           });
           await sr.save();
+          this.syncLinkedSqlTicket(sr, 'Completed', actorId, 'All technician assignments completed.').catch(() => {});
         }
       } else if (aggregateStatus === WORK_ORDER_STATUS.IN_PROGRESS) {
         const sr = await ServiceRequest.findById(workOrder.serviceRequestId);
-        if (sr && sr.status === SERVICE_REQUEST_STATUS.ASSIGNED) {
+        if (sr && [SERVICE_REQUEST_STATUS.ASSIGNED, SERVICE_REQUEST_STATUS.ON_HOLD, SERVICE_REQUEST_STATUS.APPROVED, SERVICE_REQUEST_STATUS.PENDING].includes(sr.status)) {
           sr.status = SERVICE_REQUEST_STATUS.IN_PROGRESS;
+          sr.holdReason = '';
           await sr.save();
+          this.syncLinkedSqlTicket(sr, 'In Progress', actorId).catch(() => {});
+        }
+      } else if (aggregateStatus === WORK_ORDER_STATUS.ON_HOLD) {
+        const sr = await ServiceRequest.findById(workOrder.serviceRequestId);
+        if (sr && sr.status !== SERVICE_REQUEST_STATUS.ON_HOLD && sr.status !== SERVICE_REQUEST_STATUS.CLOSED) {
+          sr.status = SERVICE_REQUEST_STATUS.ON_HOLD;
+          await sr.save();
+          this.syncLinkedSqlTicket(sr, 'On Hold', actorId).catch(() => {});
         }
       }
     }
+  }
+
+  static async syncLinkedSqlTicket(serviceRequest, sqlStatus, actorName, note) {
+    const caseKey = String(serviceRequest?.caseOrderId || '').trim();
+    if (!caseKey || !/^(CO-|MNT-|maint-|\d+$)/i.test(caseKey)) return;
+    const webApiBase = (process.env.WEB_API_BASE || 'http://localhost:5286').replace(/\/+$/, '');
+    await fetch(`${webApiBase}/api/Maintenance/${encodeURIComponent(caseKey)}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: sqlStatus }),
+      signal: AbortSignal.timeout(3000)
+    });
+    if (note) {
+      await fetch(`${webApiBase}/api/Maintenance/${encodeURIComponent(caseKey)}/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          adminName: actorName || 'Technician',
+          message: note,
+          status: sqlStatus
+        }),
+        signal: AbortSignal.timeout(3000)
+      }).catch(() => {});
+    }
+  }
+
+  /**
+   * Sync status updates made on SQL /api/Maintenance tickets into linked Mongo ServiceRequest + WorkOrderAssignments
+   */
+  static async syncExternalTicketStatus({ caseOrderId, ticketNumber, status, note } = {}, user = {}) {
+    const keys = [caseOrderId, ticketNumber].map((k) => String(k || '').trim()).filter(Boolean);
+    if (keys.length === 0) return { synced: false };
+
+    const sr = await ServiceRequest.findOne({
+      $or: [
+        { caseOrderId: { $in: keys } },
+        { publicId: { $in: keys } }
+      ]
+    });
+    if (!sr) return { synced: false };
+
+    const normalized = String(status || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+    const srTarget =
+      normalized === 'COMPLETED' || normalized === 'RESOLVED'
+        ? SERVICE_REQUEST_STATUS.RESOLVED
+        : normalized === 'IN_PROGRESS'
+          ? SERVICE_REQUEST_STATUS.IN_PROGRESS
+          : normalized === 'ON_HOLD' || normalized === 'HOLD'
+            ? SERVICE_REQUEST_STATUS.ON_HOLD
+            : normalized === 'CLOSED'
+              ? SERVICE_REQUEST_STATUS.CLOSED
+              : SERVICE_REQUEST_STATUS.ASSIGNED;
+
+    const asgTarget =
+      srTarget === SERVICE_REQUEST_STATUS.RESOLVED
+        ? ASSIGNMENT_STATUS.COMPLETED
+        : srTarget === SERVICE_REQUEST_STATUS.CLOSED
+          ? ASSIGNMENT_STATUS.CLOSED
+          : srTarget === SERVICE_REQUEST_STATUS.IN_PROGRESS
+            ? ASSIGNMENT_STATUS.IN_PROGRESS
+            : srTarget === SERVICE_REQUEST_STATUS.ON_HOLD
+              ? ASSIGNMENT_STATUS.ON_HOLD
+              : ASSIGNMENT_STATUS.ASSIGNED;
+
+    const oldStatus = sr.status;
+    sr.status = srTarget;
+    if (srTarget !== SERVICE_REQUEST_STATUS.ON_HOLD) sr.holdReason = '';
+    sr.history.push({
+      action: 'TECHNICIAN_STATUS_SYNC',
+      fromStatus: oldStatus,
+      toStatus: srTarget,
+      performedBy: String(user.userId || user.name || 'TECHNICIAN'),
+      reason: (note && String(note).trim()) || `Synced status to ${srTarget}`,
+      timestamp: new Date()
+    });
+    await sr.save();
+
+    const woTarget =
+      srTarget === SERVICE_REQUEST_STATUS.RESOLVED
+        ? WORK_ORDER_STATUS.RESOLVED
+        : srTarget === SERVICE_REQUEST_STATUS.CLOSED
+          ? WORK_ORDER_STATUS.CLOSED
+          : srTarget === SERVICE_REQUEST_STATUS.IN_PROGRESS
+            ? WORK_ORDER_STATUS.IN_PROGRESS
+            : srTarget === SERVICE_REQUEST_STATUS.ON_HOLD
+              ? WORK_ORDER_STATUS.ON_HOLD
+              : WORK_ORDER_STATUS.ASSIGNED;
+
+    await WorkOrder.updateMany({ serviceRequestId: sr._id }, { $set: { status: woTarget } });
+    const assignments = await WorkOrderAssignment.find({ serviceRequestId: sr._id });
+    for (const asg of assignments) {
+      asg.status = asgTarget;
+      if (asgTarget === ASSIGNMENT_STATUS.COMPLETED && !asg.completedAt) {
+        asg.completedAt = new Date();
+      }
+      await asg.save();
+    }
+
+    return { synced: true, publicId: sr.publicId, status: sr.status };
   }
 
   /**

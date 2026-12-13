@@ -23,17 +23,26 @@ class AuthService {
       const decoded = jwt.verify(refreshToken, JWT_REFRESH_SECRET);
       const tokenPayload = {
         userId: decoded.userId || decoded.id,
+        id: decoded.id || decoded.userId,
+        username: decoded.username,
         email: decoded.email,
         name: decoded.name,
+        phone: decoded.phone,
         role: decoded.role,
         propertyId: decoded.propertyId || '1',
         householdId: decoded.householdId,
+        flatId: decoded.flatId,
         flatNumber: decoded.flatNumber,
         apartmentName: decoded.apartmentName
       };
 
       const accessToken = jwt.sign(tokenPayload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
-      return { accessToken };
+      const newRefreshToken = jwt.sign(
+        { ...tokenPayload, type: 'refresh' },
+        JWT_REFRESH_SECRET,
+        { expiresIn: JWT_REFRESH_EXPIRES_IN }
+      );
+      return { accessToken, refreshToken: newRefreshToken };
     } catch {
       throw ApiError.unauthorized('Invalid or expired refresh token', 'INVALID_REFRESH_TOKEN');
     }

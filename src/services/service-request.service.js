@@ -19,6 +19,12 @@ const AuditService = require('./audit.service');
 const OutboxService = require('./outbox.service');
 const ApiError = require('../utils/ApiError');
 const { getPaginationParams, buildPaginationMeta } = require('../utils/pagination');
+const {
+  parseOrderId,
+  buildCaseOrderId,
+  resolveSourceCode,
+  formatSerial5,
+} = require('../utils/orderId');
 
 class ServiceRequestService {
   /**
@@ -37,6 +43,34 @@ class ServiceRequestService {
     while (await ServiceRequest.exists({ publicId: candidate })) {
       nextSeq++;
       candidate = `SR-${year}-${String(nextSeq).padStart(5, '0')}`;
+    }
+    return candidate;
+  }
+
+  /**
+   * Helper to generate sequential Case Order ID: CO-{YY}-{O|R}{NNNNN}
+   */
+  static async generateCaseOrderId(sourceCode = 'O') {
+    const yy = String(new Date().getFullYear()).slice(-2);
+    const code = String(sourceCode || 'O').toUpperCase() === 'R' ? 'R' : 'O';
+    const recent = await ServiceRequest.find({ caseOrderId: /^CO-\d{2}-[OR]\d{5}/i })
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .select('caseOrderId')
+      .lean();
+    let maxSeq = await ServiceRequest.countDocuments();
+    for (const item of recent) {
+      const m = String(item.caseOrderId || '').match(/^CO-\d{2}-[OR](\d{5})$/i);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (!Number.isNaN(n) && n > maxSeq) maxSeq = n;
+      }
+    }
+    let nextSeq = (maxSeq + 1) % 100000 || 1;
+    let candidate = `CO-${yy}-${code}${formatSerial5(nextSeq)}`;
+    while (await ServiceRequest.exists({ caseOrderId: candidate })) {
+      nextSeq = (nextSeq + 1) % 100000 || 1;
+      candidate = `CO-${yy}-${code}${formatSerial5(nextSeq)}`;
     }
     return candidate;
   }
@@ -66,6 +100,7 @@ class ServiceRequestService {
     }
 
     const publicId = await this.generatePublicId();
+    const caseOrderId = await this.generateCaseOrderId('O');
     const priority = this.normalizePriority(payload.urgency || payload.priority);
     const propertyId = payload.location?.propertyId || payload.location?.apartmentId || 'PROP-RESIDENCE-01';
 
@@ -97,6 +132,7 @@ class ServiceRequestService {
 
     const serviceRequest = await ServiceRequest.create({
       publicId,
+      caseOrderId,
       source: {
         application: SOURCES.RESIDENCE,
         sourceRequestId: payload.sourceRequestId,
@@ -199,6 +235,7 @@ class ServiceRequestService {
     }
 
     const publicId = await this.generatePublicId();
+    const caseOrderId = await this.generateCaseOrderId('R');
     const priority = this.normalizePriority(payload.priority);
     const propertyId = payload.propertyId || payload.apartmentId || 'PROP-RWA-01';
 
@@ -219,6 +256,7 @@ class ServiceRequestService {
 
     const serviceRequest = await ServiceRequest.create({
       publicId,
+      caseOrderId,
       source: {
         application: SOURCES.RWA,
         sourceRequestId: payload.sourceRequestId,
@@ -329,45 +367,62 @@ class ServiceRequestService {
   /**
    * Sync WorkOrder & WorkOrderAssignment docs for a ServiceRequest
    */
-  static async syncAssignments(request, assignmentsInput = [], user = {}, targetDateStr = '') {
+  static async syncAssignments(request, assignmentsInput = [], user = {}, targetDateStr = '', options = {}) {
     const cleaned = (Array.isArray(assignmentsInput) ? assignmentsInput : [])
       .filter((a) => a && (a.technicianId || a.name || a.technicianName));
-    if (cleaned.length === 0) return;
+    if (cleaned.length === 0 && !options.ensureWorkOrder) return;
 
     let workOrder = null;
-    if (Array.isArray(request.workOrderIds) && request.workOrderIds.length > 0) {
+    if (!options.createNewWorkOrder && Array.isArray(request.workOrderIds) && request.workOrderIds.length > 0) {
       const firstRef = request.workOrderIds[0];
       const woId = firstRef?._id || firstRef;
       workOrder = await WorkOrder.findById(woId);
     }
 
+    const fallbackCaseId = buildCaseOrderId(request.caseOrderId || request.publicId, {
+      sourceApp: request.source?.application,
+      raisedBy: request.metadata?.raisedBy || request.requester?.role,
+      complaintScope: request.property?.complaintScope,
+      apartment: request.property?.apartmentName,
+      createdAt: request.createdAt,
+    });
+    const resolvedCaseId = request.caseOrderId || fallbackCaseId;
+
     if (!workOrder) {
-      const woPublicId = await WorkOrderService.generateWorkOrderPublicId();
+      const woPublicId = await WorkOrderService.generateWorkOrderPublicId(resolvedCaseId, {
+        sourceApp: request.source?.application,
+        raisedBy: request.metadata?.raisedBy || request.requester?.role,
+        complaintScope: request.property?.complaintScope,
+        apartment: request.property?.apartmentName,
+        createdAt: request.createdAt,
+      });
       workOrder = await WorkOrder.create({
         publicId: woPublicId,
         serviceRequestId: request._id,
-        caseOrderId: request.caseOrderId || `CASE-${Date.now().toString().slice(-6)}`,
+        caseOrderId: resolvedCaseId,
         title: request.title,
         instructions: cleaned[0]?.instructions || request.description,
         agencyId: request.assignedAgency?.agencyId || 'AGENCY-01',
         propertyId: request.property?.propertyId || 'PROP-01',
-        status: WORK_ORDER_STATUS.ASSIGNED,
+        status: cleaned.length > 0 ? WORK_ORDER_STATUS.ASSIGNED : WORK_ORDER_STATUS.OPEN,
         priority: request.priority,
         targetDate: targetDateStr ? new Date(targetDateStr) : undefined,
         createdBy: user.userId || 'SYSTEM'
       });
       request.workOrderIds = [...(request.workOrderIds || []).map((w) => w?._id || w), workOrder._id];
+    } else if (cleaned.length === 0) {
+      return;
     }
 
     await WorkOrderAssignment.deleteMany({ workOrderId: workOrder._id });
     const newAssignmentIds = [];
     for (let i = 0; i < cleaned.length; i++) {
       const slot = cleaned[i];
-      const { publicId: asgPublicId, serviceOrderId } = await WorkOrderService.generateAssignmentIds();
+      const { publicId: asgPublicId, serviceOrderId } = await WorkOrderService.generateAssignmentIds(workOrder.publicId, i);
       const targetVal = slot.targetDate || targetDateStr;
       const assignment = await WorkOrderAssignment.create({
         publicId: asgPublicId,
-        serviceOrderId: slot.soId || serviceOrderId,
+        serviceOrderId,
         workOrderId: workOrder._id,
         serviceRequestId: request._id,
         technicianId: String(slot.technicianId || `TECH-00${i + 1}`),
@@ -383,6 +438,9 @@ class ServiceRequestService {
 
     workOrder.assignmentIds = newAssignmentIds;
     workOrder.updatedBy = user.userId || 'SYSTEM';
+    if (cleaned.length > 0 && workOrder.status === WORK_ORDER_STATUS.OPEN) {
+      workOrder.status = WORK_ORDER_STATUS.ASSIGNED;
+    }
     if (targetDateStr) workOrder.targetDate = new Date(targetDateStr);
     await workOrder.save();
   }
@@ -463,7 +521,18 @@ class ServiceRequestService {
       ? SERVICE_REQUEST_STATUS.ASSIGNED
       : SERVICE_REQUEST_STATUS.PENDING;
 
-    const caseOrderId = payload.caseOrderId || `CASE-${new Date().getFullYear()}-${publicId.split('-').pop()}`;
+    const sourceCode = resolveSourceCode({
+      raisedBy: raisedByRaw,
+      sourceApp,
+      isCommonArea,
+      complaintScope: payload.complaintScope,
+      apartment: apartmentName,
+    });
+    const rawIncomingCaseId = String(payload.caseOrderId || '').trim();
+    const caseOrderId =
+      parseOrderId(rawIncomingCaseId)?.type === 'CO' || /^(MNT-|maint-)/i.test(rawIncomingCaseId)
+        ? rawIncomingCaseId
+        : await this.generateCaseOrderId(sourceCode);
 
     const serviceRequest = await ServiceRequest.create({
       publicId,
@@ -532,10 +601,10 @@ class ServiceRequestService {
       ]
     });
 
-    if (validAssignments.length > 0) {
-      await this.syncAssignments(serviceRequest, validAssignments, user, payload.targetDate || '');
-      await serviceRequest.save();
-    }
+    await this.syncAssignments(serviceRequest, validAssignments, user, payload.targetDate || '', {
+      ensureWorkOrder: true,
+    });
+    await serviceRequest.save();
 
     await AuditService.log({
       aggregateType: 'ServiceRequest',
@@ -638,18 +707,28 @@ class ServiceRequestService {
       await this.syncAssignments(request, payload.assignments, user, payload.targetDate || request.targetDate || '');
     }
 
+    const hasAssignments = Array.isArray(payload.assignments) && payload.assignments.some((a) => a && (a.technicianId || a.name || a.technicianName));
     if (payload.status) {
       const nextStatus = this.normalizeStatusInput(payload.status);
       if (nextStatus) {
-        request.status = nextStatus;
-        if (nextStatus === SERVICE_REQUEST_STATUS.ON_HOLD && payload.holdReason !== undefined) {
+        request.status =
+          hasAssignments &&
+          [SERVICE_REQUEST_STATUS.PENDING, SERVICE_REQUEST_STATUS.APPROVED].includes(nextStatus)
+            ? SERVICE_REQUEST_STATUS.ASSIGNED
+            : nextStatus;
+        if (request.status === SERVICE_REQUEST_STATUS.ON_HOLD && payload.holdReason !== undefined) {
           request.holdReason = payload.holdReason;
-        } else if ([SERVICE_REQUEST_STATUS.RESOLVED, SERVICE_REQUEST_STATUS.CLOSED, SERVICE_REQUEST_STATUS.IN_PROGRESS].includes(nextStatus)) {
+        } else if ([SERVICE_REQUEST_STATUS.RESOLVED, SERVICE_REQUEST_STATUS.CLOSED, SERVICE_REQUEST_STATUS.IN_PROGRESS, SERVICE_REQUEST_STATUS.ASSIGNED].includes(request.status)) {
           request.holdReason = '';
         }
       }
-    } else if (payload.holdReason !== undefined) {
-      request.holdReason = payload.holdReason;
+    } else {
+      if (hasAssignments && [SERVICE_REQUEST_STATUS.PENDING, SERVICE_REQUEST_STATUS.APPROVED].includes(request.status)) {
+        request.status = SERVICE_REQUEST_STATUS.ASSIGNED;
+      }
+      if (payload.holdReason !== undefined) {
+        request.holdReason = payload.holdReason;
+      }
     }
 
     request.history.push({
@@ -792,7 +871,24 @@ class ServiceRequestService {
     if (filters.category) mongoFilter['classification.category'] = filters.category;
     if (filters.propertyId) mongoFilter['property.propertyId'] = filters.propertyId;
     if (filters.sourceApplication) mongoFilter['source.application'] = filters.sourceApplication;
-    if (filters.householdId) mongoFilter['property.householdId'] = filters.householdId;
+    if (filters.householdId) {
+      const residentOr = [{ 'property.householdId': filters.householdId }];
+      if (filters.residentFlatNumber) {
+        const cleanFlat = String(filters.residentFlatNumber).trim();
+        if (filters.residentPropertyId) {
+          residentOr.push({
+            'property.propertyId': String(filters.residentPropertyId),
+            'property.flatNumber': cleanFlat
+          });
+        } else {
+          residentOr.push({ 'property.flatNumber': cleanFlat });
+        }
+      }
+      if (filters.residentUserId) {
+        residentOr.push({ 'requester.userId': String(filters.residentUserId) });
+      }
+      mongoFilter.$and = [...(mongoFilter.$and || []), { $or: residentOr }];
+    }
 
     if (filters.agencyId || filters.agencyEmail) {
       const agencyOr = [];
@@ -1046,6 +1142,15 @@ class ServiceRequestService {
 
     await request.save();
 
+    await WorkOrder.updateMany(
+      { serviceRequestId: request._id },
+      { $set: { status: WORK_ORDER_STATUS.RESOLVED, updatedBy: String(user.userId || 'AGENCY-PORTAL') } }
+    );
+    await WorkOrderAssignment.updateMany(
+      { serviceRequestId: request._id },
+      { $set: { status: ASSIGNMENT_STATUS.COMPLETED, completedAt: new Date() } }
+    );
+
     await AuditService.log({
       aggregateType: 'ServiceRequest',
       aggregateId: request.publicId,
@@ -1090,6 +1195,28 @@ class ServiceRequestService {
 
     await request.save();
 
+    // Update linked WorkOrders and WorkOrderAssignments to CLOSED so Technician Portal sees Closed status
+    await WorkOrder.updateMany(
+      { serviceRequestId: request._id },
+      { $set: { status: WORK_ORDER_STATUS.CLOSED, updatedBy: String(user.userId || 'REQUESTER') } }
+    );
+    await WorkOrderAssignment.updateMany(
+      { serviceRequestId: request._id },
+      { $set: { status: ASSIGNMENT_STATUS.CLOSED } }
+    );
+
+    // Sync closure to SQL Maintenance ticket when linked by caseOrderId (CO-... / MNT-...)
+    const caseKey = String(request.caseOrderId || '').trim();
+    if (/^(CO-|MNT-|maint-|\d+$)/i.test(caseKey)) {
+      const webApiBase = (process.env.WEB_API_BASE || 'http://localhost:5286').replace(/\/+$/, '');
+      fetch(`${webApiBase}/api/Maintenance/${encodeURIComponent(caseKey)}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'Closed' }),
+        signal: AbortSignal.timeout(3000)
+      }).catch(() => {});
+    }
+
     await AuditService.log({
       aggregateType: 'ServiceRequest',
       aggregateId: request.publicId,
@@ -1116,6 +1243,80 @@ class ServiceRequestService {
     });
 
     return request;
+  }
+
+  /**
+   * Reopen a completed/resolved service request if requester found remaining issues
+   */
+  static async reopen(id, reason, user = {}) {
+    const request = await this.getById(id);
+    if (![SERVICE_REQUEST_STATUS.RESOLVED, SERVICE_REQUEST_STATUS.CLOSED].includes(request.status)) {
+      throw ApiError.conflict(`Cannot reopen request in ${request.status} status`);
+    }
+
+    const oldStatus = request.status;
+    request.status = SERVICE_REQUEST_STATUS.IN_PROGRESS;
+    request.holdReason = '';
+    const reopenNote = String(reason || '').trim() || 'Reopened by requester: issue requires follow-up.';
+    request.history.push({
+      action: 'REOPENED',
+      fromStatus: oldStatus,
+      toStatus: request.status,
+      performedBy: String(user.userId || 'REQUESTER'),
+      reason: reopenNote,
+      timestamp: new Date()
+    });
+    await request.save();
+
+    await WorkOrder.updateMany(
+      { serviceRequestId: request._id },
+      { $set: { status: WORK_ORDER_STATUS.IN_PROGRESS, updatedBy: String(user.userId || 'REQUESTER') } }
+    );
+    const assignments = await WorkOrderAssignment.find({ serviceRequestId: request._id });
+    for (const asg of assignments) {
+      asg.status = ASSIGNMENT_STATUS.IN_PROGRESS;
+      asg.notes.push({
+        noteId: `note_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        text: `Reopened by Requester: ${reopenNote}`,
+        createdAt: new Date(),
+        createdBy: user.name || user.role || 'Requester'
+      });
+      await asg.save();
+    }
+
+    const caseKey = String(request.caseOrderId || '').trim();
+    if (/^(CO-|MNT-|maint-|\d+$)/i.test(caseKey)) {
+      const webApiBase = (process.env.WEB_API_BASE || 'http://localhost:5286').replace(/\/+$/, '');
+      fetch(`${webApiBase}/api/Maintenance/${encodeURIComponent(caseKey)}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'In Progress' }),
+        signal: AbortSignal.timeout(3000)
+      }).catch(() => {});
+      fetch(`${webApiBase}/api/Maintenance/${encodeURIComponent(caseKey)}/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          adminName: user.name || 'Requester',
+          message: `Reopened by Requester: ${reopenNote}`,
+          status: 'In Progress'
+        }),
+        signal: AbortSignal.timeout(3000)
+      }).catch(() => {});
+    }
+
+    await AuditService.log({
+      aggregateType: 'ServiceRequest',
+      aggregateId: request.publicId,
+      propertyId: request.property?.propertyId || 'PROP-01',
+      actorId: String(user.userId || 'REQUESTER'),
+      action: 'REOPEN',
+      fromStatus: oldStatus,
+      toStatus: request.status,
+      reason: reopenNote
+    });
+
+    return this.getById(request.publicId);
   }
 }
 

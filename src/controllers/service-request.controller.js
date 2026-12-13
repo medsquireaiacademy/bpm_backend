@@ -48,6 +48,9 @@ class ServiceRequestController {
         return sendSuccess(res, [], 200, { pagination: { page: 1, limit: 20, total: 0, totalPages: 0 } });
       }
       filters.householdId = req.user.householdId || '__NONE__';
+      filters.residentFlatNumber = req.user.flatNumber || '';
+      filters.residentPropertyId = req.user.propertyId || '';
+      filters.residentUserId = req.user.userId || req.user.id || '';
     } else if ([ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR].includes(role)) {
       filters.excludePendingApproval = true;
       if (!filters.agencyId) {
@@ -137,7 +140,33 @@ class ServiceRequestController {
 
   static async close(req, res) {
     await TenancyPrivacyBusinessService.assertNotPrivacyRestricted(req);
+    const role = normalizeRole(req.user?.role || req.user?.rawRole);
+    if (role === ROLES.RESIDENT) {
+      const existing = await ServiceRequestService.getById(req.params.id);
+      const sameHousehold = req.user.householdId && existing.property?.householdId === req.user.householdId;
+      const sameUser = existing.requester?.userId === req.user.userId;
+      const sameFlat = req.user.flatNumber && existing.property?.flatNumber && String(existing.property.flatNumber).trim() === String(req.user.flatNumber).trim();
+      if (!sameHousehold && !sameUser && !sameFlat) {
+        throw ApiError.forbidden('You are not authorized to close another household service request.');
+      }
+    }
     const item = await ServiceRequestService.close(req.params.id, req.user);
+    return sendSuccess(res, item, 200);
+  }
+
+  static async reopen(req, res) {
+    await TenancyPrivacyBusinessService.assertNotPrivacyRestricted(req);
+    const role = normalizeRole(req.user?.role || req.user?.rawRole);
+    if (role === ROLES.RESIDENT) {
+      const existing = await ServiceRequestService.getById(req.params.id);
+      const sameHousehold = req.user.householdId && existing.property?.householdId === req.user.householdId;
+      const sameUser = existing.requester?.userId === req.user.userId;
+      const sameFlat = req.user.flatNumber && existing.property?.flatNumber && String(existing.property.flatNumber).trim() === String(req.user.flatNumber).trim();
+      if (!sameHousehold && !sameUser && !sameFlat) {
+        throw ApiError.forbidden('You are not authorized to reopen another household service request.');
+      }
+    }
+    const item = await ServiceRequestService.reopen(req.params.id, req.body?.reason || req.body?.note, req.user);
     return sendSuccess(res, item, 200);
   }
 }

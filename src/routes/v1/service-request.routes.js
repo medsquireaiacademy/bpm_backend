@@ -83,8 +83,14 @@ router.post(
 
 router.post(
   '/:id/close',
-  authorize(ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR, ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT, ROLES.RWA_MANAGER),
+  authorize(ROLES.RESIDENT, ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR, ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT, ROLES.RWA_MANAGER),
   asyncHandler(ServiceRequestController.close)
+);
+
+router.post(
+  '/:id/reopen',
+  authorize(ROLES.RESIDENT, ROLES.AGENCY_ADMIN, ROLES.AGENCY_SUPERVISOR, ROLES.RWA_PRESIDENT, ROLES.RWA_VICE_PRESIDENT, ROLES.RWA_MANAGER),
+  asyncHandler(ServiceRequestController.reopen)
 );
 
 module.exports = router;

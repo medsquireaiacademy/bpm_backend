@@ -42,9 +42,21 @@ function normalizeRole(rawRole = '') {
   ) {
     return ROLES.AGENCY_SUPERVISOR;
   }
-  if (upper === 'RWA PRESIDENT' || upper === 'RWA_PRESIDENT') return ROLES.RWA_PRESIDENT;
-  if (upper === 'RWA VICE PRESIDENT' || upper === 'RWA_VICE_PRESIDENT') return ROLES.RWA_VICE_PRESIDENT;
-  if (upper === 'RWA MANAGER' || upper === 'RWA_MANAGER') return ROLES.RWA_MANAGER;
+  if (upper === 'RWA PRESIDENT' || upper === 'RWA_PRESIDENT' || upper === 'PRESIDENT') return ROLES.RWA_PRESIDENT;
+  if (upper === 'RWA VICE PRESIDENT' || upper === 'RWA_VICE_PRESIDENT' || upper === 'VICE PRESIDENT' || upper === 'VICE_PRESIDENT') return ROLES.RWA_VICE_PRESIDENT;
+  if (
+    upper === 'RWA MANAGER' ||
+    upper === 'RWA_MANAGER' ||
+    upper === 'RWA' ||
+    upper === 'GENERAL SECRETARY' ||
+    upper === 'SECRETARY' ||
+    upper === 'TREASURER' ||
+    upper === 'JOINT SECRETARY' ||
+    upper === 'JOINT TREASURER' ||
+    upper.includes('COMMITTEE MEMBER')
+  ) {
+    return ROLES.RWA_MANAGER;
+  }
   return upper.replace(/\s+/g, '_');
 }
 
@@ -81,6 +93,7 @@ module.exports = {
     IN_PROGRESS: 'IN_PROGRESS',
     ON_HOLD: 'ON_HOLD',
     COMPLETED: 'COMPLETED',
+    CLOSED: 'CLOSED',
     CANCELLED: 'CANCELLED'
   },
 

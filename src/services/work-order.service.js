@@ -10,32 +10,83 @@ const OutboxService = require('./outbox.service');
 const ApiError = require('../utils/ApiError');
 const { sha256, generateRandomToken, generateNumericOtp } = require('../utils/crypto');
 const { getPaginationParams, buildPaginationMeta } = require('../utils/pagination');
+const {
+  parseOrderId,
+  extractCaseCore,
+  buildCaseOrderId,
+  buildWorkOrderId,
+  buildServiceOrderId,
+  formatSerial5,
+} = require('../utils/orderId');
 
 class WorkOrderService {
   /**
-   * Helper to generate human-readable Public ID: WO-YYYY-XXXX
+   * Upgrade existing single WorkOrder (and its SO IDs) with letter suffix when a 2nd+ WO shares the same caseOrderId
    */
-  static async generateWorkOrderPublicId() {
-    const year = new Date().getFullYear();
-    const latest = await WorkOrder.findOne().sort({ createdAt: -1 }).select('publicId').lean();
-    let nextSeq = 1;
-    if (latest && latest.publicId) {
-      const parts = latest.publicId.split('-');
-      const lastNum = parseInt(parts[parts.length - 1], 10);
-      if (!isNaN(lastNum)) nextSeq = lastNum + 1;
+  static async ensureMultiWorkOrderLettered(existingWos = [], caseOrderId = '') {
+    if (!Array.isArray(existingWos) || existingWos.length === 0) return;
+    for (let wIdx = 0; wIdx < existingWos.length; wIdx++) {
+      const wo = existingWos[wIdx];
+      const expectedWoId = buildWorkOrderId(caseOrderId || wo.caseOrderId || wo.publicId, wIdx, existingWos.length + 1);
+      if (wo.publicId !== expectedWoId) {
+        const alreadyTaken = await WorkOrder.exists({ publicId: expectedWoId, _id: { $ne: wo._id } });
+        if (!alreadyTaken) {
+          wo.publicId = expectedWoId;
+          await wo.save();
+          const asgs = await WorkOrderAssignment.find({ workOrderId: wo._id }).sort({ createdAt: 1, _id: 1 });
+          for (let aIdx = 0; aIdx < asgs.length; aIdx++) {
+            const nextSoId = buildServiceOrderId(expectedWoId, aIdx);
+            if (asgs[aIdx].serviceOrderId !== nextSoId) {
+              asgs[aIdx].serviceOrderId = nextSoId;
+              await asgs[aIdx].save();
+            }
+          }
+        }
+      }
     }
-    let candidate = `WO-${year}-${String(nextSeq).padStart(5, '0')}`;
+  }
+
+  /**
+   * Generate Work Order Public ID:
+   * - Single WO for a case: WO-{YY}-{O|R}{NNNNN}
+   * - Multiple WOs for the same case: WO-{YY}-{O|R}{NNNNN}A, WO-{YY}-{O|R}{NNNNN}B, ...
+   */
+  static async generateWorkOrderPublicId(caseOrderId = '', fallbackOpts = {}) {
+    const core = caseOrderId
+      ? extractCaseCore(caseOrderId, fallbackOpts)
+      : (() => {
+          const yy = String(new Date().getFullYear()).slice(-2);
+          return `${yy}-O00001`;
+        })();
+
+    const cleanCaseId = caseOrderId || `CO-${core}`;
+    const existingForCase = await WorkOrder.find({ caseOrderId: cleanCaseId }).sort({ createdAt: 1, _id: 1 });
+
+    if (existingForCase.length === 0) {
+      let candidate = buildWorkOrderId(`CO-${core}`, 0, 1);
+      let bump = parseInt(core.slice(-5), 10) || 1;
+      while (await WorkOrder.exists({ publicId: candidate })) {
+        bump++;
+        const nextCore = `${core.slice(0, 4)}${formatSerial5(bump)}`;
+        candidate = `WO-${nextCore}`;
+      }
+      return candidate;
+    }
+
+    await this.ensureMultiWorkOrderLettered(existingForCase, cleanCaseId);
+    let idx = existingForCase.length;
+    let candidate = buildWorkOrderId(`CO-${core}`, idx, existingForCase.length + 1);
     while (await WorkOrder.exists({ publicId: candidate })) {
-      nextSeq++;
-      candidate = `WO-${year}-${String(nextSeq).padStart(5, '0')}`;
+      idx++;
+      candidate = buildWorkOrderId(`CO-${core}`, idx, idx + 1);
     }
     return candidate;
   }
 
   /**
-   * Helper to generate human-readable Assignment ID: ASG-YYYY-XXXX & SO-XXXX
+   * Generate unique Assignment ID (ASG-YYYY-NNNNN) & Technician Service Order ID (SO-{YY}-{O|R}{NNNNN}[A|B...]T{N})
    */
-  static async generateAssignmentIds() {
+  static async generateAssignmentIds(workOrderPublicId = '', techIndex = 0) {
     const year = new Date().getFullYear();
     const latest = await WorkOrderAssignment.findOne().sort({ createdAt: -1 }).select('publicId serviceOrderId').lean();
     let nextSeq = 1;
@@ -45,12 +96,23 @@ class WorkOrderService {
       if (!isNaN(lastNum)) nextSeq = lastNum + 1;
     }
     let candidatePublicId = `ASG-${year}-${String(nextSeq).padStart(5, '0')}`;
-    let candidateSoId = `SO-${String(nextSeq).padStart(4, '0')}`;
     while (await WorkOrderAssignment.exists({ publicId: candidatePublicId })) {
       nextSeq++;
       candidatePublicId = `ASG-${year}-${String(nextSeq).padStart(5, '0')}`;
-      candidateSoId = `SO-${String(nextSeq).padStart(4, '0')}`;
     }
+
+    const parsedWo = parseOrderId(workOrderPublicId);
+    let candidateSoId = parsedWo
+      ? buildServiceOrderId(workOrderPublicId, techIndex)
+      : `SO-${String(new Date().getFullYear()).slice(-2)}-O${formatSerial5(nextSeq)}T${techIndex + 1}`;
+    let tBump = techIndex;
+    while (await WorkOrderAssignment.exists({ serviceOrderId: candidateSoId })) {
+      tBump++;
+      candidateSoId = parsedWo
+        ? buildServiceOrderId(workOrderPublicId, tBump)
+        : `SO-${String(new Date().getFullYear()).slice(-2)}-O${formatSerial5(nextSeq)}T${tBump + 1}`;
+    }
+
     return { publicId: candidatePublicId, serviceOrderId: candidateSoId };
   }
 
@@ -68,9 +130,32 @@ class WorkOrderService {
     const serviceRequest = await ServiceRequest.findOne(query);
     DispatchBusinessService.assertDispatchEligibility(serviceRequest);
 
-    const woPublicId = await this.generateWorkOrderPublicId();
-    const caseOrderId = payload.caseOrderId || `CASE-${Date.now().toString().slice(-6)}`;
+    const fallbackCaseId = buildCaseOrderId(serviceRequest.caseOrderId || serviceRequest.publicId, {
+      sourceApp: serviceRequest.source?.application,
+      raisedBy: serviceRequest.metadata?.raisedBy || serviceRequest.requester?.role,
+      complaintScope: serviceRequest.property?.complaintScope,
+      apartment: serviceRequest.property?.apartmentName,
+      createdAt: serviceRequest.createdAt,
+    });
+    const caseOrderId = payload.caseOrderId || fallbackCaseId;
     const propertyId = serviceRequest.property.propertyId;
+
+    // Replace open/pending assignments when re-dispatching single WO, unless explicitly adding a new WO (B, C...)
+    const existingWos = await WorkOrder.find({ serviceRequestId: serviceRequest._id });
+    if (existingWos.length > 0 && !payload.createNewWorkOrder) {
+      await WorkOrderAssignment.deleteMany({
+        serviceRequestId: serviceRequest._id,
+        status: { $in: [ASSIGNMENT_STATUS.ASSIGNED, ASSIGNMENT_STATUS.ON_HOLD] }
+      });
+    }
+
+    const woPublicId = await this.generateWorkOrderPublicId(caseOrderId, {
+      sourceApp: serviceRequest.source?.application,
+      raisedBy: serviceRequest.metadata?.raisedBy || serviceRequest.requester?.role,
+      complaintScope: serviceRequest.property?.complaintScope,
+      apartment: serviceRequest.property?.apartmentName,
+      createdAt: serviceRequest.createdAt,
+    });
 
     const workOrder = await WorkOrder.create({
       publicId: woPublicId,
@@ -88,8 +173,9 @@ class WorkOrderService {
 
     const createdAssignments = [];
 
-    for (const asg of payload.assignments) {
-      const { publicId: asgPublicId, serviceOrderId } = await this.generateAssignmentIds();
+    for (let asgIdx = 0; asgIdx < payload.assignments.length; asgIdx++) {
+      const asg = payload.assignments[asgIdx];
+      const { publicId: asgPublicId, serviceOrderId } = await this.generateAssignmentIds(workOrder.publicId, asgIdx);
       const assignment = await WorkOrderAssignment.create({
         publicId: asgPublicId,
         serviceOrderId,
@@ -232,7 +318,8 @@ class WorkOrderService {
    */
   static async addAssignment(workOrderId, assignmentData, user) {
     const workOrder = await this.getById(workOrderId);
-    const { publicId, serviceOrderId } = await this.generateAssignmentIds();
+    const existingCount = Array.isArray(workOrder.assignmentIds) ? workOrder.assignmentIds.length : 0;
+    const { publicId, serviceOrderId } = await this.generateAssignmentIds(workOrder.publicId, existingCount);
 
     const assignment = await WorkOrderAssignment.create({
       publicId,

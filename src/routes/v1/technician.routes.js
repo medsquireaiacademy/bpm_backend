@@ -46,6 +46,7 @@ router.post(
   asyncHandler(TechnicianController.complete)
 );
 router.get('/jobs/:jobId/gate-pass', asyncHandler(TechnicianController.getGatePass));
+router.post('/sync-ticket', asyncHandler(TechnicianController.syncExternalTicket));
 
 module.exports = router;
 

@@ -3,7 +3,7 @@ const { sendSuccess } = require('../utils/response');
 
 class TechnicianController {
   static async listJobs(req, res) {
-    const result = await TechnicianService.listJobs(req.user.userId, req.query, req.query);
+    const result = await TechnicianService.listJobs(req.user, req.query, req.query);
     return sendSuccess(res, result.items, 200, { pagination: result.pagination });
   }
 
@@ -45,6 +45,11 @@ class TechnicianController {
   static async getGatePass(req, res) {
     const item = await TechnicianService.getGatePass(req.params.jobId, req.user);
     return sendSuccess(res, item, 200);
+  }
+
+  static async syncExternalTicket(req, res) {
+    const result = await TechnicianService.syncExternalTicketStatus(req.body, req.user);
+    return sendSuccess(res, result, 200);
   }
 }
 
