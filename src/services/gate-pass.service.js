@@ -212,7 +212,9 @@ class GatePassService {
       usagePolicy: 'SINGLE_ENTRY',
       maxEntries: 1,
       entryCount: 0,
-      issuedBy: user.userId
+      issuedBy: user.userId,
+      issuedByName: request.requestedBy?.name || user.name || '',
+      issuedByRole: request.requestedBy?.role || user.role || request.source?.application || 'RESIDENCE'
     });
 
     request.status = GATE_PASS_REQUEST_STATUS.ISSUED;
@@ -332,6 +334,7 @@ class GatePassService {
     const [items, total] = await Promise.all([
       GatePass.find(mongoFilter)
         .select('-tokenHash -otpHash')
+        .populate('requestId', 'publicId source requestedBy residentName residentPhone createdAt')
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)

@@ -73,6 +73,8 @@ const gatePassRequestSchema = new Schema(
   }
 );
 
+gatePassRequestSchema.index({ createdAt: -1 });
+gatePassRequestSchema.index({ status: 1, createdAt: -1 });
 gatePassRequestSchema.index({ propertyId: 1, status: 1 });
 gatePassRequestSchema.index({ householdId: 1, createdAt: -1 });
 

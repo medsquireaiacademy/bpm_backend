@@ -33,6 +33,16 @@ class SecurityController {
     const result = await SecurityAccessService.ringResident(req.params.id, req.user);
     return sendSuccess(res, result, 200);
   }
+
+  static async getCounts(req, res) {
+    const result = await SecurityAccessService.getCounts(req.query);
+    return sendSuccess(res, result, 200);
+  }
+
+  static async listUnifiedPasses(req, res) {
+    const result = await SecurityAccessService.listUnifiedPasses(req.query);
+    return sendSuccess(res, result, 200);
+  }
 }
 
 module.exports = SecurityController;
