@@ -35,6 +35,31 @@ router.post(
 );
 
 router.post(
+  '/fcm/register',
+  authenticate,
+  asyncHandler(async (req, res) => {
+    const doc = await PushService.registerFcmDevice(
+      { ...req.body, userAgent: req.headers['user-agent'] || '' },
+      req.user
+    );
+    return sendSuccess(
+      res,
+      { registered: true, id: doc._id, portal: doc.portal, channel: doc.channel, platform: doc.platform },
+      200
+    );
+  })
+);
+
+router.post(
+  '/fcm/unregister',
+  authenticate,
+  asyncHandler(async (req, res) => {
+    await PushService.unregisterFcmDevice(req.body || {}, req.user);
+    return sendSuccess(res, { unregistered: true }, 200);
+  })
+);
+
+router.post(
   '/test',
   authenticate,
   asyncHandler(async (req, res) => {

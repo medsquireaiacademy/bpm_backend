@@ -1,5 +1,22 @@
+const path = require('path');
 const dotenv = require('dotenv');
-dotenv.config();
+
+const backendRoot = path.resolve(__dirname, '../..');
+dotenv.config({ path: path.join(backendRoot, '.env') });
+
+function resolveBackendPath(targetPath) {
+  const trimmed = String(targetPath || '').trim();
+  if (!trimmed) return '';
+  return path.isAbsolute(trimmed) ? trimmed : path.resolve(backendRoot, trimmed);
+}
+
+const resolvedFirebasePath = resolveBackendPath(
+  process.env.FIREBASE_SERVICE_ACCOUNT_PATH || process.env.GOOGLE_APPLICATION_CREDENTIALS
+);
+if (resolvedFirebasePath) {
+  process.env.FIREBASE_SERVICE_ACCOUNT_PATH = resolvedFirebasePath;
+  process.env.GOOGLE_APPLICATION_CREDENTIALS = resolvedFirebasePath;
+}
 
 module.exports = {
   NODE_ENV: process.env.NODE_ENV || 'development',
@@ -17,6 +34,9 @@ module.exports = {
   RWA_WEBHOOK_URL: process.env.RWA_WEBHOOK_URL || '',
   AGENCY_WEBHOOK_URL: process.env.AGENCY_WEBHOOK_URL || '',
   TECHNICIAN_WEBHOOK_URL: process.env.TECHNICIAN_WEBHOOK_URL || '',
-  SECURITY_WEBHOOK_URL: process.env.SECURITY_WEBHOOK_URL || ''
+  SECURITY_WEBHOOK_URL: process.env.SECURITY_WEBHOOK_URL || '',
+  FIREBASE_SERVICE_ACCOUNT_PATH: resolvedFirebasePath,
+  FIREBASE_SERVICE_ACCOUNT_JSON: process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '',
+  FIREBASE_WEB_PUSH_VAPID_KEY: process.env.FIREBASE_WEB_PUSH_VAPID_KEY || ''
 };
 

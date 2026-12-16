@@ -9,6 +9,7 @@ const GatePassService = require('./gate-pass.service');
 const AuditService = require('./audit.service');
 const OutboxService = require('./outbox.service');
 const PushService = require('./push.service');
+const SocketService = require('../realtime/socket.service');
 const ApiError = require('../utils/ApiError');
 const { sha256 } = require('../utils/crypto');
 
@@ -77,6 +78,7 @@ class SecurityAccessService {
       destination: 'RESIDENCE'
     });
 
+    SocketService.emitNewGatePassRequest(accessRequest, { isRing: false });
     PushService.notifyResidentArrival(accessRequest, { isRing: false }).catch(() => {});
 
     return accessRequest;
@@ -105,6 +107,7 @@ class SecurityAccessService {
         destination: 'SECURITY'
       });
 
+      SocketService.emitGatePassDecision(request, 'APPROVE', issuedPass);
       PushService.notifySecurityDecision(request, 'APPROVE', issuedPass).catch(() => {});
 
       return { decision: 'APPROVED', request, issuedPass };
@@ -119,6 +122,7 @@ class SecurityAccessService {
         destination: 'SECURITY'
       });
 
+      SocketService.emitGatePassDecision(request, 'REJECT');
       PushService.notifySecurityDecision(request, 'REJECT').catch(() => {});
 
       return { decision: 'REJECTED', request };
@@ -273,6 +277,8 @@ class SecurityAccessService {
       destination: 'ALL'
     });
 
+    SocketService.emitGatePassMovement('gatePassCheckedIn', pass, event);
+
     return { pass, event };
   }
 
@@ -305,6 +311,8 @@ class SecurityAccessService {
       payload: { publicId: pass.publicId },
       destination: 'ALL'
     });
+
+    SocketService.emitGatePassMovement('gatePassCheckedOut', pass, event);
 
     return { event };
   }
@@ -347,6 +355,7 @@ class SecurityAccessService {
       destination: 'RESIDENCE'
     });
 
+    SocketService.emitNewGatePassRequest(accessRequest, { isRing: true });
     PushService.notifyResidentArrival(accessRequest, { isRing: true }).catch(() => {});
 
     return {
