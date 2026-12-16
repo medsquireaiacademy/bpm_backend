@@ -69,7 +69,10 @@ class ServiceRequestController {
       role === ROLES.RESIDENT
         ? result.items.map(sanitizeCommonAreaForResident)
         : result.items;
-    return sendSuccess(res, items, 200, { pagination: result.pagination });
+    return sendSuccess(res, items, 200, {
+      pagination: result.pagination,
+      statusCounts: result.statusCounts
+    });
   }
 
   static async create(req, res) {
@@ -150,7 +153,7 @@ class ServiceRequestController {
         throw ApiError.forbidden('You are not authorized to close another household service request.');
       }
     }
-    const item = await ServiceRequestService.close(req.params.id, req.user);
+    const item = await ServiceRequestService.close(req.params.id, req.user, req.body);
     return sendSuccess(res, item, 200);
   }
 

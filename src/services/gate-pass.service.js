@@ -134,6 +134,7 @@ class GatePassService {
       required: true,
       status: 'APPROVED',
       approverId: user.userId,
+      approverName: user.name || user.fullName || '',
       decidedAt: new Date()
     };
 
@@ -156,6 +157,7 @@ class GatePassService {
       required: true,
       status: 'REJECTED',
       approverId: user.userId,
+      approverName: user.name || user.fullName || '',
       decidedAt: new Date(),
       reason
     };

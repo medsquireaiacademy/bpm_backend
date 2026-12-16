@@ -859,18 +859,13 @@ class ServiceRequestService {
   static async list(filters = {}, query = {}) {
     const { page, limit, skip } = getPaginationParams(query);
     const mongoFilter = {};
+    const andClauses = [];
 
-    if (filters.status) mongoFilter.status = filters.status;
-    if (filters.excludePendingApproval) {
-      const excluded = [SERVICE_REQUEST_STATUS.PENDING_APPROVAL, SERVICE_REQUEST_STATUS.REJECTED];
-      mongoFilter.status = filters.status
-        ? { $eq: filters.status, $nin: excluded }
-        : { $nin: excluded };
-    }
     if (filters.priority) mongoFilter.priority = filters.priority;
     if (filters.category) mongoFilter['classification.category'] = filters.category;
     if (filters.propertyId) mongoFilter['property.propertyId'] = filters.propertyId;
     if (filters.sourceApplication) mongoFilter['source.application'] = filters.sourceApplication;
+
     if (filters.householdId) {
       const residentOr = [{ 'property.householdId': filters.householdId }];
       if (filters.residentFlatNumber) {
@@ -887,7 +882,7 @@ class ServiceRequestService {
       if (filters.residentUserId) {
         residentOr.push({ 'requester.userId': String(filters.residentUserId) });
       }
-      mongoFilter.$and = [...(mongoFilter.$and || []), { $or: residentOr }];
+      andClauses.push({ $or: residentOr });
     }
 
     if (filters.agencyId || filters.agencyEmail) {
@@ -902,10 +897,76 @@ class ServiceRequestService {
       agencyOr.push({ 'assignedAgency.agencyId': { $exists: false } });
       agencyOr.push({ 'assignedAgency.agencyId': null });
       agencyOr.push({ 'assignedAgency.agencyId': '' });
-      mongoFilter.$and = [...(mongoFilter.$and || []), { $or: agencyOr }];
+      andClauses.push({ $or: agencyOr });
     }
 
-    const [items, total] = await Promise.all([
+    // Snapshot base scope filter (before status/search/category) for summary statusCounts
+    const baseScopeFilter = { ...mongoFilter };
+    if (andClauses.length > 0) {
+      baseScopeFilter.$and = [...andClauses];
+    }
+    if (filters.excludePendingApproval) {
+      const excluded = [SERVICE_REQUEST_STATUS.PENDING_APPROVAL, SERVICE_REQUEST_STATUS.REJECTED];
+      baseScopeFilter.status = { $nin: excluded };
+    }
+
+    if (filters.uiStatus && filters.uiStatus !== 'all') {
+      const ui = String(filters.uiStatus).trim();
+      const nonCommon = { 'property.complaintScope': { $not: /common/i } };
+      const isCommon = { 'property.complaintScope': /common/i };
+      if (ui === 'Submitted') {
+        andClauses.push({
+          $or: [
+            { ...nonCommon, status: { $in: ['PENDING', 'PENDING_APPROVAL'] } },
+            { ...isCommon, status: { $ne: 'CLOSED' } }
+          ]
+        });
+      } else if (ui === 'Assigned') {
+        andClauses.push({ ...nonCommon, status: { $in: ['APPROVED', 'ASSIGNED'] } });
+      } else if (ui === 'In Progress') {
+        andClauses.push({ ...nonCommon, status: 'IN_PROGRESS' });
+      } else if (ui === 'On Hold') {
+        andClauses.push({ ...nonCommon, status: 'ON_HOLD' });
+      } else if (ui === 'Completed') {
+        andClauses.push({ ...nonCommon, status: 'RESOLVED' });
+      } else if (ui === 'Closed') {
+        andClauses.push({ status: 'CLOSED' });
+      } else if (ui === 'Cancelled') {
+        andClauses.push({ ...nonCommon, status: { $in: ['CANCELLED', 'REJECTED'] } });
+      }
+    } else if (filters.status) {
+      mongoFilter.status = filters.status;
+    }
+
+    if (filters.excludePendingApproval) {
+      const excluded = [SERVICE_REQUEST_STATUS.PENDING_APPROVAL, SERVICE_REQUEST_STATUS.REJECTED];
+      mongoFilter.status = mongoFilter.status
+        ? { $eq: mongoFilter.status, $nin: excluded }
+        : { $nin: excluded };
+    }
+
+    if (filters.search && String(filters.search).trim()) {
+      const escaped = String(filters.search)
+        .trim()
+        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const rx = new RegExp(escaped, 'i');
+      andClauses.push({
+        $or: [
+          { publicId: rx },
+          { caseOrderId: rx },
+          { title: rx },
+          { description: rx },
+          { 'classification.category': rx },
+          { 'property.placeName': rx }
+        ]
+      });
+    }
+
+    if (andClauses.length > 0) {
+      mongoFilter.$and = andClauses;
+    }
+
+    const [items, total, allForCounts] = await Promise.all([
       ServiceRequest.find(mongoFilter)
         .sort({ createdAt: -1 })
         .skip(skip)
@@ -915,12 +976,47 @@ class ServiceRequestService {
           populate: { path: 'assignmentIds' }
         })
         .lean(),
-      ServiceRequest.countDocuments(mongoFilter)
+      ServiceRequest.countDocuments(mongoFilter),
+      ServiceRequest.find(baseScopeFilter).select('status property.complaintScope').lean()
     ]);
+
+    const uiStatusMap = {
+      PENDING: 'Submitted',
+      PENDING_APPROVAL: 'Submitted',
+      APPROVED: 'Assigned',
+      ASSIGNED: 'Assigned',
+      IN_PROGRESS: 'In Progress',
+      ON_HOLD: 'On Hold',
+      RESOLVED: 'Completed',
+      CLOSED: 'Closed',
+      CANCELLED: 'Cancelled',
+      REJECTED: 'Cancelled'
+    };
+    const statusCounts = {
+      all: allForCounts.length,
+      Submitted: 0,
+      Assigned: 0,
+      'In Progress': 0,
+      Completed: 0,
+      Closed: 0,
+      'On Hold': 0,
+      Cancelled: 0,
+      active: 0
+    };
+    for (const row of allForCounts) {
+      const isCommon = String(row.property?.complaintScope || '').toLowerCase().includes('common');
+      const raw = row.status || 'PENDING';
+      const ui = isCommon && raw !== 'CLOSED' ? 'Submitted' : (uiStatusMap[raw] || 'Submitted');
+      statusCounts[ui] = (statusCounts[ui] || 0) + 1;
+      if (ui !== 'Closed' && ui !== 'Completed' && ui !== 'Cancelled') {
+        statusCounts.active += 1;
+      }
+    }
 
     return {
       items,
-      pagination: buildPaginationMeta(total, page, limit)
+      pagination: buildPaginationMeta(total, page, limit),
+      statusCounts
     };
   }
 
@@ -1174,7 +1270,7 @@ class ServiceRequestService {
   /**
    * Close service request
    */
-  static async close(id, user) {
+  static async close(id, user, body = {}) {
     const request = await this.getById(id);
     WorkOrderLifecycleBusinessService.assertValidServiceRequestTransition(
       request.status,
@@ -1183,14 +1279,24 @@ class ServiceRequestService {
 
     const isCommonArea = String(request.property?.complaintScope || '').toLowerCase().includes('common');
     const oldStatus = request.status;
+    const closeFeedback = String(body?.reason || body?.note || '').trim();
     request.status = SERVICE_REQUEST_STATUS.CLOSED;
     request.holdReason = '';
+    request.metadata = {
+      ...(request.metadata || {}),
+      closedAt: new Date().toISOString(),
+      closedBy: String(user.name || user.userId || 'RESIDENT'),
+      ...(closeFeedback ? { closureFeedback: closeFeedback } : {})
+    };
+    request.markModified('metadata');
     request.history.push({
       action: 'CLOSED',
       fromStatus: oldStatus,
       toStatus: request.status,
       performedBy: user.userId,
-      reason: isCommonArea ? 'Work completed. Thank you notification issued to residence.' : 'Closed'
+      reason: isCommonArea
+        ? 'Work completed. Thank you notification issued to residence.'
+        : (closeFeedback ? `Confirmed Done: ${closeFeedback}` : 'Confirmed Done & closed by resident')
     });
 
     await request.save();
@@ -1258,12 +1364,19 @@ class ServiceRequestService {
     request.status = SERVICE_REQUEST_STATUS.IN_PROGRESS;
     request.holdReason = '';
     const reopenNote = String(reason || '').trim() || 'Reopened by requester: issue requires follow-up.';
+    request.metadata = {
+      ...(request.metadata || {}),
+      notDoneReason: reopenNote,
+      lastReopenedAt: new Date().toISOString(),
+      lastReopenedBy: String(user.name || user.userId || 'REQUESTER')
+    };
+    request.markModified('metadata');
     request.history.push({
       action: 'REOPENED',
       fromStatus: oldStatus,
       toStatus: request.status,
       performedBy: String(user.userId || 'REQUESTER'),
-      reason: reopenNote,
+      reason: `Not Done: ${reopenNote}`,
       timestamp: new Date()
     });
     await request.save();

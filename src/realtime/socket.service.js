@@ -328,6 +328,8 @@ class SocketService {
       gate: reqObj.accessGate,
       status: reqObj.status,
       reason: reqObj.approval?.reason || '',
+      approverId: reqObj.approval?.approverId || '',
+      approverName: reqObj.approval?.approverName || reqObj.residentName || '',
       decidedAt: reqObj.approval?.decidedAt || new Date().toISOString(),
       request: reqObj,
       issuedPass: passObj

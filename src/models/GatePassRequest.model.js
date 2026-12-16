@@ -56,6 +56,7 @@ const gatePassRequestSchema = new Schema(
         default: 'NOT_REQUIRED'
       },
       approverId: { type: String },
+      approverName: { type: String },
       decidedAt: { type: Date },
       reason: { type: String }
     },

@@ -216,6 +216,7 @@ class SecurityAccessService {
             required: false,
             status: 'APPROVED',
             approverId: guardUser.userId,
+            approverName: guardUser.name || 'Security Supervisor',
             decidedAt: new Date(),
             reason: 'Allowed directly by Security Supervisor'
           };

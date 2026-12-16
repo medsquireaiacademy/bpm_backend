@@ -5,9 +5,16 @@ const ApiError = require('../utils/ApiError');
 
 function attachNormalizedUser(decoded = {}) {
   const rawRole = decoded.role || decoded['http://schemas.microsoft.com/ws/2008/06/identity/claims/role'] || '';
+  const name =
+    decoded.name ||
+    decoded['http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name'] ||
+    decoded.fullName ||
+    decoded.username ||
+    '';
   return {
     ...decoded,
     userId: String(decoded.userId || decoded.id || decoded.sub || 'USER'),
+    name: String(name || '').trim(),
     rawRole,
     role: normalizeRole(rawRole)
   };
