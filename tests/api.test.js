@@ -259,12 +259,36 @@ test('Gate Pass creation, verification by Guard, and check-in', async () => {
   const rawToken = passReqRes.body.data.issuedPass.token;
   const rawOtp = passReqRes.body.data.issuedPass.otp;
   const passPublicId = passReqRes.body.data.issuedPass.publicId;
+  const requestPublicId = passReqRes.body.data.request.publicId;
 
-  // Guard verifies QR token
+  // Before OTP verification at the gate: Pre-Pass must NOT appear in Guard PENDING, Supervisor Passes, or Resident recentRequests
+  const pendingBeforeOtpRes = await request(
+    'GET',
+    '/api/v1/security/access-requests?page=1&limit=50&queue=pending',
+    null,
+    { Authorization: `Bearer ${guardToken}` }
+  );
+  assert.equal(pendingBeforeOtpRes.status, 200);
+  const pendingBeforeItems = pendingBeforeOtpRes.body.data.items || [];
+  assert.equal(pendingBeforeItems.some((it) => it.publicId === requestPublicId), false);
+
+  const supPassesBeforeOtpRes = await request(
+    'GET',
+    '/api/v1/security/passes?page=1&limit=50',
+    null,
+    { Authorization: `Bearer ${guardToken}` }
+  );
+  assert.equal(supPassesBeforeOtpRes.status, 200);
+  assert.equal(
+    (supPassesBeforeOtpRes.body.data.items || []).some((it) => it.pass?.publicId === passPublicId),
+    false
+  );
+
+  // Guard verifies QR token / OTP
   const verifyTokenRes = await request(
     'POST',
     '/api/v1/security/gate-passes/verify',
-    { token: rawToken },
+    { otp: rawOtp },
     { Authorization: `Bearer ${guardToken}` }
   );
 
@@ -283,6 +307,28 @@ test('Gate Pass creation, verification by Guard, and check-in', async () => {
   assert.equal(checkInRes.status, 200);
   assert.equal(checkInRes.body.data.pass.entryCount, 1);
   assert.equal(checkInRes.body.data.pass.status, 'USED');
+
+  // After OTP check-in: NOW it appears in Security IN queue & Supervisor Passes
+  const inAfterOtpRes = await request(
+    'GET',
+    '/api/v1/security/access-requests?page=1&limit=50&queue=in',
+    null,
+    { Authorization: `Bearer ${guardToken}` }
+  );
+  assert.equal(inAfterOtpRes.status, 200);
+  assert.equal((inAfterOtpRes.body.data.items || []).some((it) => it.publicId === requestPublicId), true);
+
+  const supPassesAfterOtpRes = await request(
+    'GET',
+    '/api/v1/security/passes?page=1&limit=50',
+    null,
+    { Authorization: `Bearer ${guardToken}` }
+  );
+  assert.equal(supPassesAfterOtpRes.status, 200);
+  assert.equal(
+    (supPassesAfterOtpRes.body.data.items || []).some((it) => it.pass?.publicId === passPublicId),
+    true
+  );
 
   // Verify that subsequent entry is denied (Single Entry Policy)
   const verifyAgainRes = await request(

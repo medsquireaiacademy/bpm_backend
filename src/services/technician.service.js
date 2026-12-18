@@ -7,6 +7,8 @@ const { ASSIGNMENT_STATUS, WORK_ORDER_STATUS, SERVICE_REQUEST_STATUS } = require
 const WorkOrderLifecycleBusinessService = require('../business-services/work-order-lifecycle.business-service');
 const AuditService = require('./audit.service');
 const OutboxService = require('./outbox.service');
+const PushService = require('./push.service');
+const SocketService = require('../realtime/socket.service');
 const ApiError = require('../utils/ApiError');
 const { getPaginationParams, buildPaginationMeta } = require('../utils/pagination');
 
@@ -374,6 +376,12 @@ class TechnicianService {
           });
           await sr.save();
           this.syncLinkedSqlTicket(sr, 'Completed', actorId, 'All technician assignments completed.').catch(() => {});
+          this.notifyResidentServiceUpdate(
+            sr,
+            'Work Completed — Confirm Done',
+            `Technician completed your service request ${sr.publicId}. Please confirm if the work is done.`,
+            'SERVICE_COMPLETED'
+          );
         }
       } else if (aggregateStatus === WORK_ORDER_STATUS.IN_PROGRESS) {
         const sr = await ServiceRequest.findById(workOrder.serviceRequestId);
@@ -382,6 +390,12 @@ class TechnicianService {
           sr.holdReason = '';
           await sr.save();
           this.syncLinkedSqlTicket(sr, 'In Progress', actorId).catch(() => {});
+          this.notifyResidentServiceUpdate(
+            sr,
+            'Technician Started Work',
+            `Technician has checked in on your service request ${sr.publicId}.`,
+            'SERVICE_IN_PROGRESS'
+          );
         }
       } else if (aggregateStatus === WORK_ORDER_STATUS.ON_HOLD) {
         const sr = await ServiceRequest.findById(workOrder.serviceRequestId);
@@ -389,9 +403,57 @@ class TechnicianService {
           sr.status = SERVICE_REQUEST_STATUS.ON_HOLD;
           await sr.save();
           this.syncLinkedSqlTicket(sr, 'On Hold', actorId).catch(() => {});
+          this.notifyResidentServiceUpdate(
+            sr,
+            'Service Request On Hold',
+            `Your service request ${sr.publicId} was placed on hold.`,
+            'SERVICE_ON_HOLD'
+          );
         }
       }
     }
+  }
+
+  static notifyResidentServiceUpdate(sr, title, body, type) {
+    if (!sr) return;
+    const propertyId = String(sr.property?.propertyId || '').trim();
+    const householdId = String(sr.property?.householdId || '').trim();
+    const flatNumber = String(sr.property?.flatNumber || '').trim();
+    const userId = String(sr.requester?.userId || '').trim();
+    const notifPayload = {
+      id: `sr-${sr.publicId}-${Date.now()}`,
+      type,
+      category: 'Services',
+      title,
+      message: body,
+      body,
+      route: '/services',
+      url: '/services',
+      relatedId: sr.publicId,
+      isGatePassRing: false
+    };
+    SocketService.emitResidentNotification({
+      propertyId,
+      householdId,
+      flatNumber,
+      userId,
+      payload: notifPayload
+    });
+    PushService.notifyResidentEvent({
+      propertyId,
+      householdId,
+      flatNumber,
+      userId,
+      title,
+      body,
+      type,
+      event: 'notification:new',
+      route: '/services',
+      url: '/services',
+      tag: `bee-sr-${sr.publicId}`,
+      category: 'Services',
+      data: { relatedId: sr.publicId }
+    }).catch(() => {});
   }
 
   static async syncLinkedSqlTicket(serviceRequest, sqlStatus, actorName, note) {

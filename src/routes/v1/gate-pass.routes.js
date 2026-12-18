@@ -10,6 +10,9 @@ const { createGatePassRequestSchema } = require('../../validators/gate-pass.sche
 
 router.use(authenticate);
 
+// Lightweight resident dashboard summary (counts + top 5 recent requests)
+router.get('/dashboard-summary', asyncHandler(GatePassController.dashboardSummary));
+
 // Pass requests
 router.post(
   '/requests',

@@ -104,7 +104,13 @@ router.get(
         if (inPassIds.length > 0) orIn.push({ issuedPassId: { $in: inPassIds } });
         andClauses.push({ $or: orIn });
       } else {
-        // pending = not checked in and not checked out
+        // pending = actual gate arrivals waiting for resident approval or guard check-in (exclude unarrived Residence OTP pre-passes)
+        andClauses.push({
+          $or: [
+            { requestType: 'SECURITY_ARRIVAL' },
+            { 'source.application': 'SECURITY' }
+          ]
+        });
         andClauses.push({ status: { $nin: ['CHECKEDIN', 'CHECKEDOUT'] } });
         const nonPendingPassIds = [...inPassIds, ...outPassIds];
         if (nonPendingPassIds.length > 0) {

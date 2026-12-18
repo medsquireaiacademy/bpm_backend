@@ -70,6 +70,8 @@ const gatePassSchema = new Schema(
 );
 
 gatePassSchema.index({ propertyId: 1, status: 1, validUntil: 1 });
+gatePassSchema.index({ propertyId: 1, householdId: 1, status: 1 });
+gatePassSchema.index({ propertyId: 1, flatNumber: 1, status: 1 });
 
 module.exports = model('GatePass', gatePassSchema);
 

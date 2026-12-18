@@ -276,21 +276,40 @@ class PushService {
           }
 
           try {
+            const isGatePassRing =
+              notificationPayload.isGatePassRing === true ||
+              notificationPayload.type === 'GATE_ARRIVAL' ||
+              notificationPayload.type === 'GATE_RING' ||
+              notificationPayload.event === 'newGatePassRequest';
+            const channelId = isGatePassRing ? 'gate_pass_ring' : 'bee_general_alerts';
+
             await messaging.send({
               token: sub.fcmToken,
               notification: {
                 title: String(notificationPayload.title || 'Gate Pass Notification'),
                 body: String(notificationPayload.body || '')
               },
-              data: stringData,
+              data: {
+                ...stringData,
+                channelId,
+                isGatePassRing: isGatePassRing ? 'true' : 'false'
+              },
               android: {
                 priority: 'high',
                 ttl: 180000,
                 notification: {
-                  channelId: 'gate_pass_alerts',
+                  channelId,
                   clickAction: 'FLUTTER_NOTIFICATION_CLICK',
-                  priority: 'max',
-                  defaultSound: true
+                  priority: isGatePassRing ? 'max' : 'high',
+                  visibility: 'public',
+                  defaultSound: !isGatePassRing,
+                  ...(isGatePassRing
+                    ? {
+                        sound: 'gate_ring',
+                        defaultVibrateTimings: false,
+                        vibrateTimingsMillis: [0, 380, 140, 380, 140, 380]
+                      }
+                    : {})
                 }
               },
               apns: {
@@ -352,6 +371,7 @@ class PushService {
     return this.sendToSubscriptions(subs, {
       type: isRing ? 'GATE_RING' : 'GATE_ARRIVAL',
       event: 'newGatePassRequest',
+      isGatePassRing: true,
       route: '/gate-pass/approval',
       deepLink: `beeproperty://gate-pass/approval/${accessRequest.publicId}`,
       requestId: accessRequest.publicId,
@@ -375,6 +395,90 @@ class PushService {
         { action: 'approve', title: 'Allow Entry' },
         { action: 'reject', title: 'Deny' }
       ]
+    });
+  }
+
+  static async notifyResidentEvent({
+    propertyId = '',
+    householdId = '',
+    flatNumber = '',
+    userId = '',
+    title = 'Bee Residence Update',
+    body = '',
+    type = 'GENERAL_ALERT',
+    event = 'notification:new',
+    route = '/notifications',
+    url = '/notifications',
+    tag = '',
+    isGatePassRing = false,
+    category = 'Community',
+    data = {}
+  } = {}) {
+    const cleanProp = String(propertyId || '').trim();
+    const cleanFlat = String(flatNumber || '').trim();
+    const cleanHh = String(householdId || '').trim();
+    const cleanUid = String(userId || '').trim();
+
+    const orTarget = [];
+    if (cleanFlat) {
+      orTarget.push({ flatNumber: new RegExp(`^${cleanFlat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
+    }
+    if (cleanHh) orTarget.push({ householdId: cleanHh });
+    if (cleanUid) orTarget.push({ userId: cleanUid });
+
+    const filter = { portal: 'RESIDENCE' };
+    if (cleanProp && cleanProp !== 'PROP-SECURITY-01') {
+      filter.propertyId = cleanProp;
+    }
+    if (orTarget.length > 0) {
+      filter.$or = orTarget;
+    }
+
+    let subs = await PushSubscription.find(filter).lean();
+    if (subs.length === 0 && cleanProp) {
+      subs = await PushSubscription.find({ portal: 'RESIDENCE', propertyId: cleanProp }).lean();
+    }
+
+    return this.sendToSubscriptions(subs, {
+      ...data,
+      type,
+      event,
+      isGatePassRing: Boolean(isGatePassRing),
+      category,
+      route,
+      url,
+      title,
+      body,
+      tag: tag || `bee-res-${Date.now()}`
+    });
+  }
+
+  static async notifyResidentMovement(eventType, pass) {
+    if (!pass) return { sent: 0, failed: 0 };
+    const isIn = eventType === 'gatePassCheckedIn';
+    const visitorName = pass.visitor?.name || 'Visitor';
+    const gate = pass.accessGate || 'Main Gate';
+    return this.notifyResidentEvent({
+      propertyId: pass.propertyId || '',
+      householdId: pass.householdId || '',
+      flatNumber: pass.flatNumber || '',
+      userId: pass.issuedBy || '',
+      type: isIn ? 'GATE_CHECKED_IN' : 'GATE_CHECKED_OUT',
+      event: eventType,
+      route: '/visitors',
+      url: '/visitors',
+      tag: `bee-move-${pass.publicId || ''}-${isIn ? 'in' : 'out'}`,
+      isGatePassRing: false,
+      category: 'Visitors',
+      title: isIn ? `Visitor Entered: ${visitorName}` : `Visitor Exited: ${visitorName}`,
+      body: isIn
+        ? `${visitorName} checked in at ${gate}.`
+        : `${visitorName} checked out via ${gate}.`,
+      data: {
+        passPublicId: pass.publicId || '',
+        flatNumber: pass.flatNumber || '',
+        gate
+      }
     });
   }
 

@@ -383,6 +383,32 @@ class SocketService {
     return true;
   }
 
+  static emitResidentNotification({
+    propertyId = '',
+    householdId = '',
+    flatNumber = '',
+    userId = '',
+    payload = {}
+  } = {}) {
+    if (!ioInstance) return false;
+    const rooms = new Set(buildResidentRooms({ propertyId, householdId, flatNumber }));
+    if (userId) {
+      rooms.add(`user:${String(userId).trim()}`);
+    }
+    if (rooms.size === 0) return false;
+
+    let emitter = ioInstance;
+    rooms.forEach((r) => {
+      emitter = emitter.to(r);
+    });
+    emitter.emit('notification:new', {
+      event: 'notification:new',
+      createdAt: new Date().toISOString(),
+      ...payload
+    });
+    return true;
+  }
+
   static async close() {
     if (!ioInstance) return;
     await new Promise((resolve) => {

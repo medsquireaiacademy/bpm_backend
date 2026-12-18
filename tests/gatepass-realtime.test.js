@@ -404,7 +404,25 @@ test('FCM device registration, foreground Socket.IO deduplication, background fa
     assert.equal(recoveryRes.status, 200);
     const recoveryBody = await recoveryRes.json();
     const list = recoveryBody.data.items || recoveryBody.data || [];
-    assert.ok(list.some((item) => item.publicId === offlineReqId));
+    const matched = list.find((item) => item.publicId === offlineReqId);
+    assert.ok(matched);
+    assert.equal(matched.visitor?.photoUrl, undefined);
+
+    // Dashboard summary returns counts + top 5 recent requests without photo blobs cleanly
+    const t0 = Date.now();
+    const dashRes = await fetch(`${baseUrl}/api/v1/gate-passes/dashboard-summary?limit=5`, {
+      headers: { Authorization: `Bearer ${resToken}` }
+    });
+    assert.equal(dashRes.status, 200);
+    const elapsedMs = Date.now() - t0;
+    const dashBody = await dashRes.json();
+    assert.ok(dashBody.data?.counts);
+    assert.equal(typeof dashBody.data.counts.pendingVisitors, 'number');
+    assert.equal(typeof dashBody.data.counts.activePasses, 'number');
+    assert.equal(typeof dashBody.data.counts.activeServices, 'number');
+    assert.ok(Array.isArray(dashBody.data.recentRequests));
+    assert.ok(dashBody.data.recentRequests.length <= 5);
+    assert.ok(elapsedMs < 2000, `dashboard-summary took ${elapsedMs}ms (>2000ms)`);
   } finally {
     flutterSocket.disconnect();
     const unregRes = await fetch(`${baseUrl}/api/v1/push/fcm/unregister`, {

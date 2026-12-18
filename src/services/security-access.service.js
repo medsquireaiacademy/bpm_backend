@@ -279,6 +279,7 @@ class SecurityAccessService {
     });
 
     SocketService.emitGatePassMovement('gatePassCheckedIn', pass, event);
+    PushService.notifyResidentMovement('gatePassCheckedIn', pass).catch(() => {});
 
     return { pass, event };
   }
@@ -314,6 +315,7 @@ class SecurityAccessService {
     });
 
     SocketService.emitGatePassMovement('gatePassCheckedOut', pass, event);
+    PushService.notifyResidentMovement('gatePassCheckedOut', pass).catch(() => {});
 
     return { event };
   }
@@ -520,6 +522,8 @@ class SecurityAccessService {
     let gateVehiclesExited = 0;
     let gateVehiclesOverstay = 0;
 
+    let unarrivedPrePassCount = 0;
+
     for (const p of passes) {
       passById.set(String(p._id), p);
       const reqDoc = p.requestId && typeof p.requestId === 'object' ? p.requestId : null;
@@ -528,23 +532,30 @@ class SecurityAccessService {
         p.sourceApplication || reqDoc?.source?.application,
         p.issuedByRole || reqDoc?.requestedBy?.role
       );
-      if (status === 'pending' || status === 'active') openPending += 1;
+      if (!isSec && status === 'active') {
+        unarrivedPrePassCount += 1;
+        continue;
+      }
+      if (status === 'pending' || (status === 'active' && isSec)) openPending += 1;
       if (status === 'inside') insideCount += 1;
       if (status === 'exited') exitedCount += 1;
       if (isSec) securityIssued += 1;
       else residentRwaIssued += 1;
 
-      if (p.visitor?.vehicleNumber) {
+      // Count pass vehicles only after gate arrival / OTP check-in (exclude unused Residence OTP pre-passes)
+      const hasArrived = isSec || status === 'inside' || status === 'exited' || Boolean(p.checkedInAt || p.checkedOutAt);
+      if (p.visitor?.vehicleNumber && hasArrived) {
         gateVehiclesTotal += 1;
         if (status === 'exited') gateVehiclesExited += 1;
         else if (status === 'expired') gateVehiclesOverstay += 1;
-        else gateVehiclesInside += 1;
+        else if (status === 'inside') gateVehiclesInside += 1;
       }
     }
 
     let guardPending = 0;
     let guardIn = 0;
     let guardOut = 0;
+    let guardTotal = 0;
 
     for (const a of allRequests) {
       const issuedPass = a.issuedPassId ? passById.get(String(a.issuedPassId)) || null : null;
@@ -552,6 +563,16 @@ class SecurityAccessService {
       const passStatus = String(issuedPass?.status || '').toUpperCase();
       const checkedOut = Boolean(issuedPass?.checkedOutAt || rawStatus === 'CHECKEDOUT');
       const checkedIn = !checkedOut && Boolean(issuedPass?.checkedInAt || passStatus === 'USED' || rawStatus === 'CHECKEDIN');
+      const isSecReq =
+        SecurityAccessService._isSecurityIssuer(a.source?.application, a.requestedBy?.role) ||
+        String(a.requestType || '').toUpperCase() === 'SECURITY_ARRIVAL';
+
+      // Unarrived Residence/RWA OTP pre-passes stay out of Guard Pending until OTP check-in at gate
+      if (!isSecReq && !checkedIn && !checkedOut) {
+        continue;
+      }
+
+      guardTotal += 1;
       if (checkedOut) {
         if (outDateBounds) {
           const outRef = issuedPass?.checkedOutAt || a.updatedAt;
@@ -571,13 +592,13 @@ class SecurityAccessService {
           a.source?.application || 'SECURITY',
           a.requestedBy?.role || 'SECURITY_GUARD'
         );
-        if (status === 'pending' || status === 'active') openPending += 1;
+        if (status === 'pending' || (status === 'active' && isSec)) openPending += 1;
         if (status === 'inside') insideCount += 1;
         if (status === 'exited') exitedCount += 1;
         if (isSec) securityIssued += 1;
         else residentRwaIssued += 1;
 
-        if (a.visitor?.vehicleNumber) {
+        if (a.visitor?.vehicleNumber && isSec) {
           gateVehiclesTotal += 1;
           if (status === 'exited') gateVehiclesExited += 1;
           else if (status === 'expired') gateVehiclesOverstay += 1;
@@ -586,7 +607,16 @@ class SecurityAccessService {
       }
     }
 
-    const totalPasses = passes.length + allRequests.filter((a) => !a.issuedPassId).length;
+    const countedUnissued = allRequests.filter((a) => {
+      if (a.issuedPassId) return false;
+      const isSec = SecurityAccessService._isSecurityIssuer(
+        a.source?.application || 'SECURITY',
+        a.requestedBy?.role || 'SECURITY_GUARD'
+      );
+      const status = SecurityAccessService._deriveReqStatus(a);
+      return isSec || status !== 'active';
+    }).length;
+    const totalPasses = Math.max(0, passes.length - unarrivedPrePassCount) + countedUnissued;
 
     return {
       totalPasses,
@@ -602,7 +632,7 @@ class SecurityAccessService {
       guardPending,
       guardIn,
       guardOut,
-      guardTotal: allRequests.length
+      guardTotal
     };
   }
 
@@ -619,6 +649,10 @@ class SecurityAccessService {
     const dateBounds = SecurityAccessService._resolveDateBounds(query.date, query.tzOffsetMinutes);
 
     const filtered = unified.filter((item) => {
+      // Unarrived Residence/RWA OTP pre-passes should not show as visited/arrived until OTP check-in at gate
+      if (!item.isSecurityIssued && item.normStatus === 'active') {
+        return false;
+      }
       if (dateBounds) {
         if (item.sortMs < dateBounds.startMs || item.sortMs > dateBounds.endMs) {
           return false;
